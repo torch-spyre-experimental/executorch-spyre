@@ -62,6 +62,7 @@ from executorch.exir import to_edge
 from executorch.exir.backend.backend_details import CompileSpec
 
 from executorch.backends.spyre import SpyrePartitioner
+from executorch.backends.spyre.devtools import add_etrecord_arg, save_etrecord
 from executorch.backends.spyre.rope import (
     apply_rope,
     build_rope_tables,
@@ -462,6 +463,7 @@ def main() -> None:
             "diverging link. Empty => full o_proj-summed attention output."
         ),
     )
+    add_etrecord_arg(ap)
     args = ap.parse_args()
 
     buckets = [int(x) for x in args.buckets.split(",") if x.strip()]
@@ -509,7 +511,7 @@ def main() -> None:
         ep = torch.export.export(mod, (tx, tcos, tsin, tmask))
         compile_specs = None
 
-    edge = to_edge(ep)
+    edge = to_edge(ep, generate_etrecord=bool(args.etrecord))
 
     if args.inspect:
         delegated, fallback = _partition_report(edge.exported_program())
@@ -528,6 +530,8 @@ def main() -> None:
     pte_path = os.path.join(args.out_dir, "spyre_attention.pte")
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
+    if args.etrecord:
+        save_etrecord(et, args.etrecord)
 
     manifest = ["pte spyre_attention.pte"]
     meta_cases = []

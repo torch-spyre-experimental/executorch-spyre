@@ -1,0 +1,360 @@
+# Copyright 2026 The Torch-Spyre / ExecuTorch-Spyre Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Host-only tests for the devtools AOT side (ETRecord + delegate debug map).
+
+Covers ``executorch.backends.spyre.devtools`` and how ``preprocess`` uses it:
+the delegate ``debug_handle_map`` exists, uses a single (string) key type,
+covers every partition node, and every id the runtime can emit has an entry.
+The last test closes the loop: a hand-built ETDump plus the exported ETRecord
+go through the real ExecuTorch ``Inspector``, which must resolve the Spyre
+phase / kernel ids back to the source nodes.
+"""
+
+import json
+import struct
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("executorch")
+
+from executorch.exir import to_edge  # noqa: E402
+from executorch.exir.backend.backend_details import PreprocessResult  # noqa: E402
+
+from executorch.backends.spyre import devtools  # noqa: E402
+from executorch.backends.spyre.devtools import (  # noqa: E402
+    PHASE_IDS,
+    build_debug_handle_map,
+    kernel_debug_id,
+    partition_debug_handles,
+)
+from executorch.backends.spyre import SpyrePartitioner  # noqa: E402
+from executorch.backends.spyre.spyre_backend import SpyreBackend  # noqa: E402
+
+from .test_preprocess import (  # noqa: E402
+    _BUCKET_SPEC,
+    MLP,
+    _fake_compile_env,
+    _redirect_tempdir,
+)
+
+
+def _edge_of(module=None, generate_etrecord=False):
+    module = module or MLP().eval()
+    ep = torch.export.export(module, (torch.randn(2, 64),))
+    return to_edge(ep, generate_etrecord=generate_etrecord)
+
+
+def _header(payload: bytes) -> dict:
+    (n,) = struct.unpack("<I", payload[:4])
+    return json.loads(payload[4 : 4 + n].decode("utf-8"))
+
+
+# --- ids ---------------------------------------------------------------------
+
+
+def test_kernel_debug_id_v2_and_v3():
+    assert kernel_debug_id(0) == "k0"
+    assert kernel_debug_id(3) == "k3"
+    assert kernel_debug_id(1, bucket=2) == "b2/k1"
+
+
+@pytest.mark.parametrize("k,b", [(-1, None), (0, -1)])
+def test_kernel_debug_id_rejects_negative(k, b):
+    with pytest.raises(ValueError):
+        kernel_debug_id(k, b)
+
+
+def test_phase_ids_are_the_documented_set():
+    assert PHASE_IDS == (
+        "init",
+        "h2d",
+        "alloc",
+        "launch_submit",
+        "device_sync",
+        "d2h",
+    )
+
+
+# --- build_debug_handle_map ----------------------------------------------------
+
+
+def test_map_covers_phases_and_kernels_with_string_keys_only():
+    m = build_debug_handle_map([5, 3, 3, 9], ["k0", "k1"])
+    assert set(m) == set(PHASE_IDS) | {"k0", "k1"}
+    assert all(isinstance(k, str) for k in m)
+    # Coarse attribution: every id maps to the whole (sorted, de-duplicated) partition.
+    assert all(v == (3, 5, 9) for v in m.values())
+
+
+def test_map_fine_attribution_overrides_coarse_and_ignores_foreign_handles():
+    m = build_debug_handle_map(
+        [1, 2, 3], ["k0", "k1", "k2"], {"k0": [1], "k1": [2, 3, 99], "k2": []}
+    )
+    assert m["k0"] == (1,)
+    assert m["k1"] == (2, 3)  # 99 is not a partition handle
+    assert m["k2"] == (1, 2, 3)  # empty attribution falls back to the partition
+    assert m["h2d"] == (1, 2, 3)
+
+
+def test_map_is_none_without_debug_handles():
+    assert build_debug_handle_map([], ["k0"]) is None
+
+
+def test_map_rejects_duplicate_kernel_ids():
+    with pytest.raises(ValueError, match="duplicate"):
+        build_debug_handle_map([1], ["k0", "k0"])
+    with pytest.raises(ValueError, match="duplicate"):
+        build_debug_handle_map([1], ["h2d"])  # clashes with a phase id
+
+
+def test_partition_debug_handles_reads_call_function_nodes():
+    edge = _edge_of()
+    gm = edge.exported_program().graph_module
+    expected = {
+        n.meta["debug_handle"]
+        for n in gm.graph.nodes
+        if n.op == "call_function" and n.meta.get("debug_handle") is not None
+    }
+    assert expected, "to_edge should stamp debug handles"
+    assert set(partition_debug_handles(gm)) == expected
+
+
+def test_partition_debug_handles_skips_nodes_without_handle():
+    gm = _edge_of().exported_program().graph_module
+    for n in gm.graph.nodes:
+        n.meta.pop("debug_handle", None)
+    assert partition_debug_handles(gm) == ()
+
+
+# --- preprocess -----------------------------------------------------------------
+
+
+def _preprocess_env(monkeypatch, bucketed=False):
+    """Like test_preprocess._preprocess_env, but over a real edge program so the
+    partition has real debug handles."""
+    import executorch.backends.spyre.spyre_backend as spyre_backend
+
+    def make_inputs(edge, shape_overrides=None):
+        return (
+            [torch.zeros(1)],
+            [{"shape": [1], "dtype": "float16", "kind": "user_input", "state_out": -1}],
+            [{"shape": [1], "dtype": "float32"}],
+        )
+
+    monkeypatch.setattr(spyre_backend, "_retarget_edge_to_aten", lambda gm: 0)
+    monkeypatch.setattr(spyre_backend, "_make_spyre_example_inputs", make_inputs)
+    if bucketed:
+        monkeypatch.setattr(
+            spyre_backend, "_resolve_dynamic_dims", lambda ep, gm, arg_dims: [(0, 0)]
+        )
+    return SpyreBackend, _edge_of().exported_program()
+
+
+def _assert_map_is_complete(result: PreprocessResult, edge_program):
+    """The invariants the Inspector relies on."""
+    m = result.debug_handle_map
+    assert m, "preprocess must return a debug_handle_map"
+    assert {type(k) for k in m} == {str}, "one key type per delegate"
+    all_handles = set(partition_debug_handles(edge_program.graph_module))
+    assert all_handles
+    # Covers every node of the partition ...
+    assert set().union(*map(set, m.values())) == all_handles
+    # ... every phase id is present ...
+    assert set(PHASE_IDS) <= set(m)
+    # ... and every kernel id written in the header has an entry.
+    header = _header(result.processed_bytes)
+    kernels = header.get("kernels") or [
+        k for b in header["buckets"] for k in b["kernels"]
+    ]
+    ids = [k["debug_id"] for k in kernels]
+    assert ids and len(ids) == len(set(ids))
+    assert set(ids) <= set(m)
+    # Nothing else (a stale id would show up as an unattributed event).
+    assert set(m) == set(PHASE_IDS) | set(ids)
+    return ids
+
+
+def test_preprocess_static_returns_map_and_header_ids(monkeypatch, tmp_path):
+    _redirect_tempdir(monkeypatch, tmp_path)
+    backend, ep = _preprocess_env(monkeypatch)
+    cfx, ac, kr = _fake_compile_env(launches=1)
+    result = backend._preprocess_impl(ep, [], cfx, ac, kr)
+    assert _assert_map_is_complete(result, ep) == ["k0"]
+
+
+def test_preprocess_bucketed_uses_bucket_qualified_ids(monkeypatch, tmp_path):
+    _redirect_tempdir(monkeypatch, tmp_path)
+    backend, ep = _preprocess_env(monkeypatch, bucketed=True)
+    cfx, ac, kr = _fake_compile_env(launches=1)
+    result = backend._preprocess_impl(ep, _BUCKET_SPEC, cfx, ac, kr)
+    assert _assert_map_is_complete(result, ep) == ["b0/k0", "b1/k0"]
+
+
+def test_assign_kernel_debug_ids_follows_launch_order():
+    from executorch.backends.spyre.spyre_backend import _assign_kernel_debug_ids
+
+    kernels = [{"subdir": f"spyreCodeDir_{i}"} for i in range(3)]
+    assert _assign_kernel_debug_ids(kernels) == ["k0", "k1", "k2"]
+    assert [k["debug_id"] for k in kernels] == ["k0", "k1", "k2"]
+    assert _assign_kernel_debug_ids([{}, {}], bucket=1) == ["b1/k0", "b1/k1"]
+
+
+def test_preprocess_map_is_none_when_partition_has_no_handles(monkeypatch, tmp_path):
+    # e.g. a graph built outside to_edge: behave exactly as before (no map).
+    _redirect_tempdir(monkeypatch, tmp_path)
+    backend, ep = _preprocess_env(monkeypatch)
+    for n in ep.graph_module.graph.nodes:
+        n.meta.pop("debug_handle", None)
+    cfx, ac, kr = _fake_compile_env(launches=1)
+    result = backend._preprocess_impl(ep, [], cfx, ac, kr)
+    assert result.debug_handle_map is None
+    assert _header(result.processed_bytes)["kernels"][0]["debug_id"] == "k0"
+
+
+# --- ETRecord end to end (stubbed SDSC compile) ---------------------------------
+
+
+@pytest.fixture
+def stub_preprocess_with_map(monkeypatch):
+    """Replace the device compile, keep the debug-map logic real."""
+
+    def preprocess(edge_program, compile_specs):
+        handles = partition_debug_handles(edge_program.graph_module)
+        header = {
+            "version": 2,
+            "backend": "SpyreBackend",
+            "n_inputs": 1,
+            "n_outputs": 1,
+            "kernels": [
+                {
+                    "subdir": "spyreCodeDir_0",
+                    "debug_id": "k0",
+                    "launch_layout": [{"role": "output", "index": 0}],
+                }
+            ],
+        }
+        raw = json.dumps(header).encode()
+        payload = struct.pack("<I", len(raw)) + raw
+        return PreprocessResult(
+            processed_bytes=payload,
+            debug_handle_map=build_debug_handle_map(handles, ["k0"]),
+        )
+
+    monkeypatch.setattr(SpyreBackend, "preprocess", staticmethod(preprocess))
+
+
+def _lower(generate_etrecord=True):
+    edge = _edge_of(generate_etrecord=generate_etrecord)
+    return edge.to_backend(SpyrePartitioner()).to_executorch()
+
+
+def test_etrecord_roundtrip_carries_delegate_map(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    from executorch.devtools import parse_etrecord
+
+    et = _lower()
+    path = tmp_path / "sub" / "model.etrecord"
+    devtools.save_etrecord(et, path)  # also creates the parent directory
+    rec = parse_etrecord(str(path))
+    assert rec.edge_dialect_program is not None
+    # The lowered program records the delegate's string-keyed map.
+    plan = et.executorch_program.execution_plan[0]
+    assert [d.id for d in plan.delegates] == ["SpyreBackend"]
+    (entry,) = et.delegate_map["forward"].values()
+    assert entry["name"] == "SpyreBackend"
+    assert set(entry["delegate_map"]) == set(PHASE_IDS) | {"k0"}
+
+
+def test_get_etrecord_requires_generate_etrecord(stub_preprocess_with_map, monkeypatch):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    et = _lower(generate_etrecord=False)
+    with pytest.raises(RuntimeError, match="ETRecord was not generated"):
+        devtools.save_etrecord(et, "/unused")
+
+
+# --- Inspector resolves the delegate ids (synthetic ETDump) ------------------------
+
+
+def _synthetic_etdump(instruction_id: int, ids, start=1000, step=10):
+    """An ETDump with one run holding a profile event per delegate debug id."""
+    from executorch.devtools.etdump import schema_flatcc as sc
+    from executorch.devtools.etdump.serialize import serialize_to_etdump_flatcc
+
+    events = []
+    t = start
+    for did in ids:
+        events.append(
+            sc.Event(
+                profile_event=sc.ProfileEvent(
+                    name="",
+                    chain_index=0,
+                    instruction_id=instruction_id,
+                    # flatc wants scalars, not JSON null: -1 / b"" mean
+                    # "unset", as the runtime writes them.
+                    delegate_debug_id_int=-1,
+                    delegate_debug_id_str=did,
+                    delegate_debug_metadata=b"",
+                    start_time=t,
+                    end_time=t + step,
+                ),
+                allocation_event=None,
+                debug_event=None,
+            )
+        )
+        t += step
+    run = sc.RunData(
+        name="forward",
+        bundled_input_index=-1,
+        allocators=[],
+        events=events,
+    )
+    blob = serialize_to_etdump_flatcc(sc.ETDumpFlatCC(version=0, run_data=[run]))
+    # The C++ ETDumpGen (and so the Inspector's reader) uses size-prefixed
+    # flatbuffers; the Python serializer does not add the prefix. A size prefix
+    # is the little-endian u32 length of the buffer that follows.
+    return struct.pack("<I", len(blob)) + blob
+
+
+def test_inspector_resolves_phase_and_kernel_ids_to_source_nodes(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    from executorch.devtools import Inspector
+
+    et = _lower()
+    etrecord_path = tmp_path / "m.etrecord"
+    devtools.save_etrecord(et, etrecord_path)
+
+    (instr_id,) = et.delegate_map["forward"]
+    etdump_path = tmp_path / "m.etdump"
+    etdump_path.write_bytes(_synthetic_etdump(instr_id, ["h2d", "k0", "d2h"]))
+
+    insp = Inspector(
+        etdump_path=str(etdump_path),
+        etrecord=str(etrecord_path),
+        enable_module_hierarchy=False,
+    )
+    (block,) = insp.event_blocks
+    by_id = {e.delegate_debug_identifier: e for e in block.events}
+    assert set(by_id) == {"h2d", "k0", "d2h"}
+    for did, ev in by_id.items():
+        assert ev.is_delegated_op
+        assert ev.delegate_backend_name == "SpyreBackend", did
+        # Linked back to the source nodes: ops were resolved from the ETRecord.
+        assert ev.op_types, f"{did} did not resolve to any source node"
+        # Coarse map: every id covers the whole partition (MLP: 2x linear + relu).
+        assert {"aten.addmm.default", "aten.relu.default"} <= set(ev.op_types), did

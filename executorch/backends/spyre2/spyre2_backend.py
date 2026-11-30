@@ -50,6 +50,12 @@ from executorch.exir.backend.backend_details import (
 )
 from torch.export.exported_program import ExportedProgram
 
+from executorch.backends.spyre.devtools import (
+    build_debug_handle_map,
+    kernel_debug_id,
+    partition_debug_handles,
+)
+
 # Reuse spyre's payload framing + AOT helpers verbatim (see module docstring).
 from executorch.backends.spyre.spyre_backend import (
     SPYRE_BACKEND_ID,
@@ -242,7 +248,12 @@ class Spyre2Backend(BackendDetails):
             "preprocess(sdsc): v%s payload annotated with ttir provenance",
             header.get("version"),
         )
-        return PreprocessResult(processed_bytes=_pack_payload(header, tar_bytes))
+        # Carry spyre's delegate debug map through unchanged: the re-packed
+        # payload keeps the same kernels (and their ``debug_id`` entries).
+        return PreprocessResult(
+            processed_bytes=_pack_payload(header, tar_bytes),
+            debug_handle_map=result.debug_handle_map,
+        )
 
     # ---- Stage 1: host-only KTIR path ---------------------------------------
     @staticmethod
@@ -302,5 +313,12 @@ class Spyre2Backend(BackendDetails):
                 "Stage 1 KTIR: structurally verified, host-only. No ktdp/linalg "
                 "backend in shipped SDK 2.0; device mm goes through artifact=sdsc."
             ),
+            # The single KTIR kernel's delegate debug id, as on the spyre path.
+            "debug_id": kernel_debug_id(0),
         }
-        return PreprocessResult(processed_bytes=_pack_payload(header, tar_bytes))
+        return PreprocessResult(
+            processed_bytes=_pack_payload(header, tar_bytes),
+            debug_handle_map=build_debug_handle_map(
+                partition_debug_handles(gm), [kernel_debug_id(0)]
+            ),
+        )

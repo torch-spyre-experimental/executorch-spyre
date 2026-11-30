@@ -68,6 +68,10 @@ from hf_adapters.hf_common import (  # noqa: E402
 from executorch.exir import EdgeCompileConfig, to_edge  # noqa: E402
 
 from executorch.backends.spyre import SpyrePartitioner  # noqa: E402
+from executorch.backends.spyre.devtools import (  # noqa: E402
+    add_etrecord_arg,
+    save_etrecord,
+)
 from executorch.backends.spyre.spyre_block_partition import (  # noqa: E402
     format_partition_report,
 )
@@ -498,6 +502,7 @@ def main():
         "adds constant_methods: get_max_seq_len, get_max_context_len, "
         "use_kv_cache=True, enable_dynamic_shape=False)",
     )
+    add_etrecord_arg(ap)
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -853,6 +858,7 @@ def main():
                     torch.ops.aten.scaled_dot_product_attention.default,
                 ]
             ),
+            generate_etrecord=bool(args.etrecord),
         )
         deleg, fb = _partition_report(edge.exported_program())
         stage(
@@ -891,6 +897,9 @@ def main():
         with open(pte, "wb") as f:
             f.write(et.buffer)
         stage("PTE", True, f"{len(et.buffer)} bytes")
+        if args.etrecord:
+            save_etrecord(et, args.etrecord)
+            stage("ETRecord", True, args.etrecord)
     except Exception as e:  # noqa: BLE001
         stage(
             "to_backend/PTE",

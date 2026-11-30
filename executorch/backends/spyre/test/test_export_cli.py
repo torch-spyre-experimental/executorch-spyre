@@ -291,6 +291,24 @@ def test_export_no_reference(tmp_path, stub_preprocess):
     ]
 
 
+def test_export_etrecord(tmp_path, stub_preprocess):
+    from executorch.devtools import parse_etrecord
+
+    rec_path = tmp_path / "rec" / "add.etrecord"
+    cli.main(
+        ["--model", "add", "--out-dir", str(tmp_path), "--etrecord", str(rec_path)]
+    )
+    assert (tmp_path / "spyre_add.pte").is_file()
+    rec = parse_etrecord(str(rec_path))
+    assert rec.edge_dialect_program is not None
+    assert rec._debug_handle_map  # the lowered program's map was recorded
+
+
+def test_export_without_etrecord_writes_none(tmp_path, stub_preprocess):
+    cli.main(["--model", "add", "--out-dir", str(tmp_path)])
+    assert not list(tmp_path.rglob("*.etrecord"))
+
+
 def test_export_hf_checkpoint(tmp_path, stub_preprocess):
     transformers = pytest.importorskip("transformers")
     # A tiny random-weight Granite saved as a local checkpoint: exercises the

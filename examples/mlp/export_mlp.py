@@ -46,6 +46,7 @@ from executorch.exir import to_edge
 from executorch.exir.backend.backend_details import CompileSpec
 
 from executorch.backends.spyre import SpyrePartitioner
+from executorch.backends.spyre.devtools import add_etrecord_arg, save_etrecord
 
 # Phase 7 Track 2: default batch buckets for the dynamic batch dim of `x`. Each
 # bucket compiles one concrete JobPlan; the runtime selects by input shape. Opt
@@ -89,6 +90,7 @@ def main() -> None:
             "(v3 payload). Empty => static single-shape .pte (Phase 3)."
         ),
     )
+    add_etrecord_arg(ap)
     args = ap.parse_args()
 
     buckets = [int(x) for x in args.buckets.split(",") if x.strip()]
@@ -129,13 +131,15 @@ def main() -> None:
         ep = torch.export.export(mod, (x,))
         compile_specs = None
 
-    edge = to_edge(ep)
+    edge = to_edge(ep, generate_etrecord=bool(args.etrecord))
     edge = edge.to_backend(SpyrePartitioner(compile_specs))
     et = edge.to_executorch()
 
     pte_path = os.path.join(args.out_dir, "spyre_mlp.pte")
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
+    if args.etrecord:
+        save_etrecord(et, args.etrecord)
 
     _dump_fp16(os.path.join(args.out_dir, "x.bin"), x)
     _dump_fp16(os.path.join(args.out_dir, "ref.bin"), ref)
