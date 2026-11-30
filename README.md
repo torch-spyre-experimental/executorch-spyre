@@ -13,7 +13,7 @@ hardware via ExecuTorch's `BackendInterface` — `torch.export` → Edge IR → 
 
 | Backend | Path | Status | Description |
 |---------|------|--------|-------------|
-| **spyre** (SDSC) | `executorch/backends/spyre/` | **Release candidate (v0.3.0rc1)** | SuperDSC codegen path. Device-verified: tiny single-tile `GraniteForCausalLM` runs end-to-end (`max_abs_err 0.1875`, MATCH). |
+| **spyre** (SDSC) | `executorch/backends/spyre/` | **Release candidate (v0.3.0-rc.1)** | SuperDSC codegen path. Device-verified: tiny single-tile `GraniteForCausalLM` runs end-to-end (`max_abs_err 0.1875`, MATCH). |
 | **spyre2** (Triton/KTIR) | `executorch/backends/spyre2/` | **Early access** | Triton→TTIR→KTIR path. Proven off-device (915 backend tests, `ktir_cpu` MATCH) and first `mm` on real Spyre via SDSC bridge (`max_abs_err 0.09375`, EXIT 0). On-device KTIR execution is roadmap. |
 
 ## Quick start
