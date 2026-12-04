@@ -391,6 +391,62 @@ TEST(SpyrePayload, ParsesV2TwoKernels) {
             LaunchEntry::kOutput);
 }
 
+TEST(SpyrePayload, KernelDebugIdRoundTrips) {
+  const nlohmann::json header = {
+      {"version", 2},
+      {"n_inputs", 1},
+      {"n_outputs", 1},
+      {"kernels",
+       {{{"subdir", "spyreCodeDir_0"},
+         {"debug_id", "k0"},
+         {"launch_layout", {{{"role", "output"}, {"index", 0}}}}},
+        {{"subdir", "spyreCodeDir_1"},
+         {"debug_id", "k1"},
+         {"launch_layout", {{{"role", "output"}, {"index", 0}}}}}}}};
+  const auto bytes = pack_payload(header, {});
+  ParsedPayload out;
+  ASSERT_EQ(parse_payload(bytes.data(), bytes.size(), &out),
+            PayloadStatus::kOk);
+  ASSERT_EQ(out.buckets[0].kernels.size(), 2u);
+  EXPECT_EQ(out.buckets[0].kernels[0].debug_id, "k0");
+  EXPECT_EQ(out.buckets[0].kernels[1].debug_id, "k1");
+}
+
+TEST(SpyrePayload, KernelDebugIdIsOptional) {
+  // A payload exported before debug ids existed must still load.
+  const nlohmann::json header = {{"version", 2},
+                                 {"n_inputs", 1},
+                                 {"n_outputs", 1},
+                                 {"kernels", one_kernel()}};
+  const auto bytes = pack_payload(header, {});
+  ParsedPayload out;
+  ASSERT_EQ(parse_payload(bytes.data(), bytes.size(), &out),
+            PayloadStatus::kOk);
+  ASSERT_EQ(out.buckets[0].kernels.size(), 1u);
+  EXPECT_TRUE(out.buckets[0].kernels[0].debug_id.empty());
+}
+
+TEST(SpyrePayload, V3BucketKernelDebugIdRoundTrips) {
+  const nlohmann::json bucket = {
+      {"shape_key", {128}},
+      {"subdir_prefix", "bucket0"},
+      {"kernels",
+       {{{"subdir", "spyreCodeDir_0"},
+         {"debug_id", "b0/k0"},
+         {"launch_layout", {{{"role", "output"}, {"index", 0}}}}}}}};
+  const nlohmann::json header = {{"version", 3},
+                                 {"n_inputs", 1},
+                                 {"n_outputs", 1},
+                                 {"dynamic_input_dims", {{0, 0}}},
+                                 {"buckets", {bucket}}};
+  const auto bytes = pack_payload(header, {});
+  ParsedPayload out;
+  ASSERT_EQ(parse_payload(bytes.data(), bytes.size(), &out),
+            PayloadStatus::kOk);
+  ASSERT_EQ(out.buckets.size(), 1u);
+  EXPECT_EQ(out.buckets[0].kernels[0].debug_id, "b0/k0");
+}
+
 TEST(SpyrePayload, ParsesV2SingleKernelNoPoolNoIntermediates) {
   // What the AOT now emits for every single-kernel static compile: one
   // kernels[] entry, no pool, no intermediates. It must yield exactly one

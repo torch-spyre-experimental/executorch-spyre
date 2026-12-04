@@ -46,6 +46,7 @@ from executorch.exir import to_edge
 from executorch.exir.backend.backend_details import CompileSpec
 
 from executorch.backends.spyre2 import Spyre2Partitioner
+from executorch.backends.spyre.devtools import add_etrecord_arg, save_etrecord
 
 # Mirror of executorch.backends.spyre2.spyre2_backend._ARTIFACT_SPEC_KEY.
 _ARTIFACT_SPEC_KEY = "spyre2_artifact"
@@ -78,6 +79,7 @@ def main() -> None:
             "Stage 1). Default sdsc."
         ),
     )
+    add_etrecord_arg(ap)
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -97,13 +99,15 @@ def main() -> None:
         CompileSpec(_ARTIFACT_SPEC_KEY, args.artifact.encode("utf-8"))
     ]
 
-    edge = to_edge(ep)
+    edge = to_edge(ep, generate_etrecord=bool(args.etrecord))
     edge = edge.to_backend(Spyre2Partitioner(compile_specs))
     et = edge.to_executorch()
 
     pte_path = os.path.join(args.out_dir, "spyre2_matmul.pte")
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
+    if args.etrecord:
+        save_etrecord(et, args.etrecord)
 
     _dump_fp16(os.path.join(args.out_dir, "a.bin"), a)
     _dump_fp16(os.path.join(args.out_dir, "b.bin"), b)

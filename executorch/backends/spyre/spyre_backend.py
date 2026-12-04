@@ -69,6 +69,11 @@ import time
 from typing import Final, List
 
 import torch
+from executorch.backends.spyre.devtools import (
+    build_debug_handle_map,
+    kernel_debug_id,
+    partition_debug_handles,
+)
 from executorch.backends.spyre.spyre_layout import (
     SPYRE_DEVICE,
     device_layout_spec,
@@ -1128,6 +1133,21 @@ def _capture_one_compile(gm, example_inputs, cfx, ac, kr):
         raise
 
 
+def _assign_kernel_debug_ids(kernels: list, bucket: "int | None" = None) -> list:
+    """Stamp each kernel header entry with its delegate debug id; return the ids.
+
+    The runtime reads ``debug_id`` back from the header (``SpyrePayload.h``) when
+    it logs per-kernel profiling events, so the names live in one place. The
+    field is optional on the C++ side: payloads exported before it existed
+    still load.
+    """
+    ids = []
+    for k, entry in enumerate(kernels):
+        entry["debug_id"] = kernel_debug_id(k, bucket)
+        ids.append(entry["debug_id"])
+    return ids
+
+
 def _build_v3_header(
     dynamic_input_dims: list,
     buckets: list,
@@ -1292,6 +1312,7 @@ class SpyreBackend(BackendDetails):
             kernels, intermediates, pool_sticks = _build_v2_layout(
                 captured_runs, input_ptr_to_idx, output_ptr_to_idx
             )
+            kernel_ids = _assign_kernel_debug_ids(kernels)
             logger.info(
                 "preprocess: v2 layout kernels=%r intermediates=%r (pool_sticks=%d)",
                 kernels,
@@ -1325,7 +1346,12 @@ class SpyreBackend(BackendDetails):
                 "intermediates": intermediates,
             }
             processed = _pack_payload(header, tar_bytes)
-            return PreprocessResult(processed_bytes=processed)
+            return PreprocessResult(
+                processed_bytes=processed,
+                debug_handle_map=build_debug_handle_map(
+                    partition_debug_handles(gm), kernel_ids
+                ),
+            )
         finally:
             _remove_dirs(captured_dirs)
 
@@ -1358,6 +1384,8 @@ class SpyreBackend(BackendDetails):
         # Retarget edge->aten ONCE on the shared graph module; every bucket
         # compile runs against the same (already-core-aten) graph.
         n_retargeted = _retarget_edge_to_aten(gm)
+        # Delegate debug ids of every bucket's kernels (``b{b}/k{k}``).
+        kernel_ids: list[str] = []
 
         arg_dims = bucket_spec.get("arg_dims") or []
         if not arg_dims:
@@ -1416,6 +1444,7 @@ class SpyreBackend(BackendDetails):
                 kernels, intermediates, pool_sticks = _build_v2_layout(
                     captured_runs, input_ptr_to_idx, output_ptr_to_idx
                 )
+                kernel_ids.extend(_assign_kernel_debug_ids(kernels, bucket=b))
 
                 subdir_prefix = f"bucket{b}"
                 for i, code_dir in enumerate(captured_dirs):
@@ -1463,6 +1492,11 @@ class SpyreBackend(BackendDetails):
                 n_retargeted,
             )
             processed = _pack_payload(header, tar_bytes)
-            return PreprocessResult(processed_bytes=processed)
+            return PreprocessResult(
+                processed_bytes=processed,
+                debug_handle_map=build_debug_handle_map(
+                    partition_debug_handles(gm), kernel_ids
+                ),
+            )
         finally:
             _remove_dirs(all_dirs)

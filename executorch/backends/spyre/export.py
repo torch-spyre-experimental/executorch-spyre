@@ -72,6 +72,7 @@ from executorch.exir import EdgeCompileConfig, to_edge
 from torch.utils._pytree import tree_flatten
 
 from executorch.backends.spyre import SpyrePartitioner
+from executorch.backends.spyre.devtools import add_etrecord_arg, save_etrecord
 from executorch.backends.spyre.export_attention import _partition_report
 
 SOURCES = ("auto", "registry", "module", "hf")
@@ -414,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "-v", "--verbose", action="store_true", help="log every CPU-fallback node"
     )
+    add_etrecord_arg(ap)
     return ap
 
 
@@ -469,7 +471,11 @@ def main(argv: "list[str] | None" = None) -> None:
     )
 
     ep = torch.export.export(module, inputs)
-    edge = to_edge(ep, compile_config=EdgeCompileConfig(preserve_ops=preserve_ops))
+    edge = to_edge(
+        ep,
+        compile_config=EdgeCompileConfig(preserve_ops=preserve_ops),
+        generate_etrecord=bool(args.etrecord),
+    )
 
     delegated, fallback = _partition_report(edge.exported_program())
     print(f"delegated ops ({len(delegated)} nodes): {sorted(set(delegated)) or 'none'}")
@@ -498,6 +504,9 @@ def main(argv: "list[str] | None" = None) -> None:
     pte_path = os.path.join(args.out_dir, pte_name)
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
+    if args.etrecord:
+        save_etrecord(et, args.etrecord)
+        print(f"wrote ETRecord {args.etrecord}")
 
     meta_inputs = []
     for i, t in enumerate(inputs):

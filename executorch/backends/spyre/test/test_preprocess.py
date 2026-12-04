@@ -643,7 +643,9 @@ def _preprocess_env(monkeypatch, bucketed=False):
         monkeypatch.setattr(
             spyre_backend, "_resolve_dynamic_dims", lambda ep, gm, arg_dims: [(0, 0)]
         )
-    return spyre_backend.SpyreBackend, types.SimpleNamespace(graph_module=None)
+    # A real (handle-less) graph: preprocess reads debug handles off it.
+    gm = torch.fx.symbolic_trace(torch.nn.Identity())
+    return spyre_backend.SpyreBackend, types.SimpleNamespace(graph_module=gm)
 
 
 def _tar_names(payload):

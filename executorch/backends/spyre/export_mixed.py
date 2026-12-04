@@ -51,6 +51,7 @@ import torch
 from executorch.exir import to_edge
 
 from executorch.backends.spyre import SpyrePartitioner
+from executorch.backends.spyre.devtools import add_etrecord_arg, save_etrecord
 from executorch.backends.spyre.export_attention import _dump_fp16, _partition_report
 
 
@@ -104,6 +105,7 @@ def main() -> None:
         help="print the ExecuTorch program graph (after to_backend + to_executorch) "
         "and exit without writing any files. Needs torch_spyre for the SDSC compile.",
     )
+    add_etrecord_arg(ap)
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -113,7 +115,7 @@ def main() -> None:
     mod = MixedUnsupported(args.dim).eval().half()
 
     ep = torch.export.export(mod, (x,))
-    edge = to_edge(ep)
+    edge = to_edge(ep, generate_etrecord=bool(args.etrecord))
 
     if args.inspect:
         delegated, fallback = _partition_report(edge.exported_program())
@@ -147,6 +149,8 @@ def main() -> None:
     pte_path = os.path.join(args.out_dir, "spyre_mixed.pte")
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
+    if args.etrecord:
+        save_etrecord(et, args.etrecord)
 
     ref = _cpu_ref(mod, x)
     _dump_fp16(os.path.join(args.out_dir, "x.bin"), x)

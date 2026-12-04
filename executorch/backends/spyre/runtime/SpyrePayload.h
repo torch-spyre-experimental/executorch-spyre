@@ -25,9 +25,10 @@
 //
 //   v2 (multi-kernel, the Phase 6 payload; emitted for every static compile,
 //   including a single kernel, which is one "kernels" entry):
-//   a "kernels" array — each entry a {"subdir", "launch_layout"} — launched
-//   sequentially, sharing one top-level "pool_sticks" scratch pool. Every
-//   kernel must carry a non-empty "launch_layout". Inter-kernel
+//   a "kernels" array — each entry a {"subdir", "launch_layout"[, "debug_id"]}
+//   — launched sequentially, sharing one top-level "pool_sticks" scratch pool.
+//   Every kernel must carry a non-empty "launch_layout"; "debug_id" is the
+//   optional devtools id (see Kernel::debug_id). Inter-kernel
 //   activation edges are named by an "intermediate" launch role that carries a
 //   "buffer" id into the top-level "intermediates" table plus a "produces" flag
 //   (true = this kernel writes the buffer, false = it reads it), so the runtime
@@ -96,6 +97,10 @@ struct LaunchEntry {
 struct Kernel {
   std::string subdir = "spyreCodeDir";
   std::vector<LaunchEntry> launch_layout;
+  // Delegate debug id for devtools ("k{k}", or "b{b}/k{k}" in a v3 bucket),
+  // written by preprocess so the runtime never builds names itself. Optional:
+  // empty for payloads exported before it existed, which still load.
+  std::string debug_id;
 };
 
 // An inter-kernel activation buffer (v2). ``resident`` distinguishes a
@@ -338,6 +343,7 @@ inline bool parse_kernel_set(const nlohmann::json& obj, Bucket* bucket,
     for (const auto& k : obj["kernels"]) {
       Kernel kernel;
       kernel.subdir = k.value("subdir", std::string("spyreCodeDir"));
+      kernel.debug_id = k.value("debug_id", std::string());
       if (!k.contains("launch_layout") || !k["launch_layout"].is_array() ||
           k["launch_layout"].empty()) {
         if (err) {
