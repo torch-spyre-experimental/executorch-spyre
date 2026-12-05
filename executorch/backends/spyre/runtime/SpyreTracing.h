@@ -51,7 +51,10 @@ namespace backends {
 namespace spyre {
 
 // Delegate debug ids of the phases. Keep in sync with PHASE_IDS in
-// executorch/backends/spyre/devtools.py (checked by a host test).
+// executorch/backends/spyre/devtools.py (checked by a host test). kPhaseInit
+// is reserved in the AOT map but not emitted: ExecuTorch v1.5.1 records
+// init-time delegate events without an instruction id, so per-delegate init
+// rows cannot be attributed (see SpyreBackend::init).
 inline constexpr const char* kPhaseInit = "init";
 inline constexpr const char* kPhaseH2d = "h2d";
 inline constexpr const char* kPhaseAlloc = "alloc";

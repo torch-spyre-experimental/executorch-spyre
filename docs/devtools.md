@@ -16,7 +16,8 @@ Status (tracked in issue #2):
 | ETRecord export (`--etrecord`) and the delegate debug map | Available |
 | Devtools-enabled runtime build and runner flags (`--etdump_path`) | Available |
 | ETDump op-level events (CPU-fallback ops, one `DELEGATE_CALL` per delegate) | Available |
-| Phase events *inside* the Spyre delegate (`init`, `h2d`, `alloc`, `launch_submit`, `device_sync`, `d2h`) | Available |
+| Phase events *inside* the Spyre delegate (`h2d`, `alloc`, `launch_submit`, `device_sync`, `d2h`) | Available |
+| Per-delegate `init` event | Not emitted (ExecuTorch limitation, see below) |
 | Per-kernel events (`k0`, `b1/k0`, ...) | Available with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` (see below) |
 | Delegate outputs / intermediates in the debug buffer | Not yet (planned) |
 | Device-side kernel timestamps | Not yet (open decision) |
@@ -106,7 +107,6 @@ nodes, so the Inspector links each row to its source ops:
 
 | Event | What it times |
 |---|---|
-| `init` | The delegate's whole `init()` (tar extract + `prepareKernel` of every kernel). Logged once per delegate at load. |
 | `h2d` | Host-to-device input copies, including weight-cache lookups. |
 | `alloc` | Device allocation of outputs, the scratch pool and inter-kernel buffers. |
 | `launch_submit` | Submitting every kernel (`launchJobPlan` only enqueues). |
@@ -117,13 +117,21 @@ nodes, so the Inspector links each row to its source ops:
 `shape_key`, the number of host-to-device copies and weight-cache hits, and the
 kernel count.
 
+**No per-delegate `init` row.** ExecuTorch v1.5.1 records delegate events
+logged during `Method::init` without an instruction id, so with more than one
+delegate the Inspector cannot tell their `init` events apart and keeps only
+one. The delegate therefore does not emit one; ExecuTorch's own `Method::init`
+row shows the total, and `EXECUTORCH_SPYRE_PROFILE=1` logs the per-delegate
+breakdown (`init_total_ms`, `tar_extract_ms`, `prepare_kernels_ms`).
+
 **Per-kernel times.** Kernels are only enqueued and the device is synced once,
 so by default there is no per-kernel time to report. Set
 `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` to sync after every kernel; each one is
 then logged under its id (`k{k}`, or `b{b}/k{k}` for a bucketed `.pte`). This
 serializes submission, so use these numbers to find relative hotspots, not as
 production timings, and do not expect them to add up to a normal
-`device_sync`.
+`device_sync`. In this mode `launch_submit` contains the kernels (each one is
+synced inside it) and `device_sync` drops to almost nothing.
 
 The existing `EXECUTORCH_SPYRE_PROFILE=1` log lines are unchanged and
 independent of the ETDump.

@@ -485,8 +485,10 @@ class SpyreBackend final : public BackendInterface {
     const bool prof = profile_enabled();
     const int inst = g_profile_delegate_seq.fetch_add(1);
     const auto t_init0 = ProfileClock::now();
-    // Devtools: the whole init() as one "init" event (closed on every return).
-    PhaseScope init_event(context.event_tracer(), kPhaseInit);
+    // No devtools event for init(): ExecuTorch v1.5.1 gives delegate events
+    // logged during Method::init no instruction id, so the Inspector cannot
+    // tell one delegate's init from another's and keeps only one of them. The
+    // [SPYRE_PROFILE] init line and ExecuTorch's own Method::init row cover it.
 
     const auto* bytes = static_cast<const uint8_t*>(processed->data());
     const size_t total = processed->size();
