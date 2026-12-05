@@ -22,8 +22,8 @@ Two distinct environments are needed depending on what you want to do:
 |-------------|---------|
 | Python | **3.12** (the version CI and the device pod use. The macOS arm64 wheel is built for macOS 14 or later; older macOS fails to resolve. Use `python3.12`.) |
 | ExecuTorch | `1.5.1` |
-| PyTorch | `2.13.0+cpu` (must match the torch-spyre `_C.so` ABI on-device) |
-| torch-spyre | `v0.5.0-rc.3` (SDK 2.0 image; pinned by the `third_party/torch-spyre` submodule). Not needed for the host-only check. |
+| PyTorch | `2.14.1+cpu` (must match the torch-spyre `_C.so` ABI on-device) |
+| torch-spyre | `v0.6.0.dev503 (4283b158)` (SDK 2.0 image; pinned by the `third_party/torch-spyre` submodule). Not needed for the host-only check. |
 | Spyre device access | A Spyre development pod. Building and running on device currently requires a development build of the IBM Spyre Software Stack. Internal build instructions are available to IBM employees through internal documentation channels (see [torch-spyre](https://github.com/torch-spyre/torch-spyre)). |
 
 ---
@@ -35,7 +35,7 @@ git clone --recurse-submodules git@github.com:torch-spyre-experimental/executorc
 cd executorch-spyre
 ```
 
-`--recurse-submodules` populates `third_party/torch-spyre` (pinned to `v0.5.0-rc.3`,
+`--recurse-submodules` populates `third_party/torch-spyre` (pinned to `v0.6.0.dev503 (4283b158)`,
 the supported torch-spyre version) and `third_party/executorch` — needed for the C++ build.
 The `third_party/executorch` submodule is pinned to the same ExecuTorch version
 (`1.5.1`) as the `executorch` Python package; `scripts/build_device_runtime.sh`
@@ -61,7 +61,7 @@ framing, coverage harness — before spending a device slot. It requires only
 
 python3.12 -m venv .venv-hosttest
 ./.venv-hosttest/bin/python -m pip install --upgrade pip
-./.venv-hosttest/bin/python -m pip install "executorch==1.5.1" "torch==2.13.0" pytest
+./.venv-hosttest/bin/python -m pip install "executorch==1.5.1" "torch==2.14.1" pytest
 # The delegate itself, editable: makes `executorch.backends.spyre` importable
 # from anywhere and installs the `executorch-spyre-export` command.
 ./.venv-hosttest/bin/python -m pip install --no-deps -e .
@@ -516,5 +516,6 @@ provide it.
   upgrade pitfalls.
 - [operator-guide.md](operator-guide.md) — adding and validating new operators.
 - [debugging-guide.md](debugging-guide.md) — common failure modes and fixes.
+- [devtools.md](devtools.md) — building the runners with ETDump support (`SPYRE_DEVTOOLS=1`).
 - [spyre2-early-access.md](spyre2-early-access.md) — Triton/KTIR codegen path (early
   access).

@@ -23,7 +23,10 @@
 // four params at 0/1/2/4). So at the *method* level we bind a single input --
 // x -- and ET routes the stored consts into the remaining delegate positions.
 //
-//   ./spyre_mlp_runner <artifacts-dir>
+//   ./spyre_mlp_runner [devtools flags] <artifacts-dir>
+//
+// Devtools flags (--etdump_path, --debug_buffer_size, --debug_level) need a
+// -DEXECUTORCH_SPYRE_DEVTOOLS=ON build; see devtools_util.h.
 //
 // Requires FLEX_DEVICE=PF at runtime (unset -> MOCK stub -> garbage compute).
 
@@ -39,6 +42,8 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include "devtools_util.h"
 
 using executorch::aten::ScalarType;
 using executorch::aten::Tensor;
@@ -70,6 +75,8 @@ float half_to_float(uint16_t bits) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  spyre_runner::DevtoolsSession devtools(
+      spyre_runner::parse_devtools_args(&argc, argv));
   const std::string dir = (argc > 1) ? argv[1] : "artifacts";
   // Shapes fixed by export_mlp.py defaults: x[1,64] -> y[1,64].
   const int64_t B = 1, IN = 64, OUT = 64;
@@ -79,8 +86,13 @@ int main(int argc, char** argv) {
 
   TensorPtr tx = from_blob(x.data(), {B, IN}, ScalarType::Half);
 
-  Module module(dir + "/spyre_mlp.pte");
+  Module module(dir + "/spyre_mlp.pte", Module::LoadMode::File,
+                devtools.make_tracer());
   const auto result = module.forward({EValue(*tx)});
+  // Write the ETDump even if forward() or the compare below fails.
+  if (!devtools.write()) {
+    return 1;
+  }
   if (result.error() != Error::Ok) {
     fprintf(stderr, "forward() failed: 0x%x\n",
             static_cast<unsigned>(result.error()));

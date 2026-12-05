@@ -289,8 +289,10 @@ def test_get_etrecord_requires_generate_etrecord(stub_preprocess_with_map, monke
 # --- Inspector resolves the delegate ids (synthetic ETDump) ------------------------
 
 
-def _synthetic_etdump(instruction_id: int, ids, start=1000, step=10):
-    """An ETDump with one run holding a profile event per delegate debug id."""
+def _synthetic_etdump(instruction_id: int, ids, start=1000, step=10, metadata=None):
+    """An ETDump with one run holding a profile event per delegate debug id.
+
+    ``metadata`` optionally maps a debug id to its raw metadata bytes."""
     from executorch.devtools.etdump import schema_flatcc as sc
     from executorch.devtools.etdump.serialize import serialize_to_etdump_flatcc
 
@@ -307,7 +309,7 @@ def _synthetic_etdump(instruction_id: int, ids, start=1000, step=10):
                     # "unset", as the runtime writes them.
                     delegate_debug_id_int=-1,
                     delegate_debug_id_str=did,
-                    delegate_debug_metadata=b"",
+                    delegate_debug_metadata=(metadata or {}).get(did, b""),
                     start_time=t,
                     end_time=t + step,
                 ),
@@ -358,3 +360,89 @@ def test_inspector_resolves_phase_and_kernel_ids_to_source_nodes(
         assert ev.op_types, f"{did} did not resolve to any source node"
         # Coarse map: every id covers the whole partition (MLP: 2x linear + relu).
         assert {"aten.addmm.default", "aten.relu.default"} <= set(ev.op_types), did
+
+
+# --- M3: phase metadata + Inspector helper --------------------------------------
+
+
+def test_parse_phase_metadata_decodes_runtime_encoding():
+    raw = b"bucket=2;shape_key=128,4;n_h2d=1;n_cache_hit=4"
+    assert devtools.parse_phase_metadata(raw) == {
+        "bucket": 2,
+        "shape_key": [128, 4],
+        "n_h2d": 1,
+        "n_cache_hit": 4,
+    }
+    assert devtools.parse_phase_metadata("bucket=0;n_kernels=3") == {
+        "bucket": 0,
+        "n_kernels": 3,
+    }
+
+
+@pytest.mark.parametrize("raw", [None, b"", "", b";;", b"garbage"])
+def test_parse_phase_metadata_tolerates_empty_or_odd_input(raw):
+    assert devtools.parse_phase_metadata(raw) == {}
+
+
+def test_parse_phase_metadata_keeps_unknown_keys_as_text():
+    assert devtools.parse_phase_metadata(b"future=abc;n_h2d=2") == {
+        "future": "abc",
+        "n_h2d": 2,
+    }
+
+
+def test_delegate_metadata_parser_merges_runs():
+    # First run uploads the weights, the second hits the cache.
+    out = devtools.spyre_delegate_metadata_parser(
+        [b"bucket=0;n_h2d=5;n_cache_hit=0", b"bucket=0;n_h2d=1;n_cache_hit=4"]
+    )
+    assert out == {"bucket": 0, "n_h2d": [5, 1], "n_cache_hit": [0, 4]}
+    assert devtools.spyre_delegate_metadata_parser([]) == {}
+
+
+def test_phase_ids_match_the_runtime_header():
+    # Mirror of SpyreTracingTest.PhaseIdsMatchTheAotMap: the C++ constants must
+    # equal PHASE_IDS, or runtime events would have no map entry.
+    from pathlib import Path
+    import re
+
+    hdr = (Path(devtools.__file__).parent / "runtime" / "SpyreTracing.h").read_text()
+    found = re.findall(r'kPhase\w+ = "([a-z_0-9]+)";', hdr)
+    assert tuple(found) == PHASE_IDS
+
+
+def test_inspect_run_decodes_spyre_metadata(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    et = _lower()
+    rec = tmp_path / "m.etrecord"
+    devtools.save_etrecord(et, rec)
+    (instr_id,) = et.delegate_map["forward"]
+    etdp = tmp_path / "m.etdp"
+    etdp.write_bytes(
+        _synthetic_etdump(
+            instr_id,
+            ["h2d", "alloc", "launch_submit", "device_sync", "d2h", "k0"],
+            metadata={
+                "h2d": b"bucket=0;n_h2d=5;n_cache_hit=0",
+                "launch_submit": b"bucket=0;n_kernels=1",
+            },
+        )
+    )
+    insp = devtools.inspect_run(etdp, rec, print_table=False)
+    (block,) = insp.event_blocks
+    by_id = {e.delegate_debug_identifier: e for e in block.events}
+    assert set(by_id) == {"h2d", "alloc", "launch_submit", "device_sync", "d2h", "k0"}
+    assert by_id["h2d"].delegate_debug_metadatas == {
+        "bucket": 0,
+        "n_h2d": 5,
+        "n_cache_hit": 0,
+    }
+    assert by_id["launch_submit"].delegate_debug_metadatas == {
+        "bucket": 0,
+        "n_kernels": 1,
+    }
+    for ev in by_id.values():
+        assert ev.delegate_backend_name == "SpyreBackend"
+        assert {"aten.addmm.default", "aten.relu.default"} <= set(ev.op_types)

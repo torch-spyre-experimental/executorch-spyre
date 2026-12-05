@@ -110,6 +110,83 @@ def build_debug_handle_map(
     return out
 
 
+def parse_phase_metadata(raw) -> Dict[str, object]:
+    """Decode one Spyre phase-event metadata blob.
+
+    The runtime (``runtime/SpyreTracing.h``, ``PhaseMetadata::encode``) writes a
+    short ``key=value;...`` ASCII string. Integers become ``int``, and
+    ``shape_key`` becomes a ``list[int]``. Unknown keys are kept as strings so a
+    newer runtime does not break an older parser. Empty input decodes to ``{}``.
+    """
+    if raw is None:
+        return {}
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("ascii", errors="replace")
+    out: Dict[str, object] = {}
+    for part in str(raw).split(";"):
+        if not part or "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        if key == "shape_key":
+            out[key] = [int(x) for x in val.split(",") if x]
+            continue
+        try:
+            out[key] = int(val)
+        except ValueError:
+            out[key] = val
+    return out
+
+
+def spyre_delegate_metadata_parser(raws) -> Dict[str, object]:
+    """``delegate_metadata_parser`` for :class:`executorch.devtools.Inspector`.
+
+    The Inspector passes one Event's metadata, one entry per run of that event,
+    and shows whatever this returns. Each run's blob is decoded with
+    :func:`parse_phase_metadata`. Keys that have the same value in every run are
+    returned as plain values; keys that vary (e.g. ``n_cache_hit`` across warm
+    and cold runs) become a list with one value per run.
+    """
+    decoded = [parse_phase_metadata(r) for r in (raws or [])]
+    keys: list = []
+    for d in decoded:
+        for k in d:
+            if k not in keys:
+                keys.append(k)
+    out: Dict[str, object] = {}
+    for k in keys:
+        vals = [d.get(k) for d in decoded]
+        first = vals[0]
+        out[k] = first if all(v == first for v in vals) else vals
+    return out
+
+
+def inspect_run(
+    etdump_path: "str | os.PathLike",
+    etrecord_path: "str | os.PathLike | None" = None,
+    debug_buffer_path: "str | os.PathLike | None" = None,
+    print_table: bool = True,
+):
+    """Open a Spyre run's ETDump (+ ETRecord) in the ExecuTorch Inspector.
+
+    Wires in :func:`spyre_delegate_metadata_parser`, prints the tabular view
+    when ``print_table`` is true, and returns the :class:`Inspector`. With an
+    ETRecord, the Spyre phase and kernel rows resolve to their source nodes
+    through the delegate's debug handle map.
+    """
+    from executorch.devtools import Inspector
+
+    insp = Inspector(
+        etdump_path=os.fspath(etdump_path),
+        etrecord=os.fspath(etrecord_path) if etrecord_path else None,
+        debug_buffer_path=os.fspath(debug_buffer_path) if debug_buffer_path else None,
+        delegate_metadata_parser=spyre_delegate_metadata_parser,
+        enable_module_hierarchy=False,
+    )
+    if print_table:
+        insp.print_data_tabular(include_delegate_debug_data=True)
+    return insp
+
+
 def add_etrecord_arg(ap) -> None:
     """Add the shared ``--etrecord PATH`` option to an exporter's argparse parser."""
     ap.add_argument(

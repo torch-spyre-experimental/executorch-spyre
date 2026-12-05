@@ -21,14 +21,14 @@ one where you cannot create `/work` (see
 
 | Piece | Where it comes from |
 |-------|---------------------|
-| `/home/senuser/torch-spyre/.venv` | **In the image.** torch-spyre SDK venv: torch 2.13.0, `torch_spyre`, the DeepTools compiler and device driver, plus `cmake` and `ninja`. Use it for `preprocess()`, every step that calls the Spyre compiler, and the C++ build. |
+| `/home/senuser/.venv` | **In the image.** torch-spyre SDK venv: torch 2.14.1, `torch_spyre`, the DeepTools compiler and device driver, plus `cmake` and `ninja`. Use it for `preprocess()`, every step that calls the Spyre compiler, and the C++ build. |
 | ExecuTorch Python (`executorch.exir`, `to_edge`) | The SDK venv or, if `executorch` is not importable there, a small overlay directory you create (step 2 below). |
 | ExecuTorch C++ libraries and `spyre_coverage_runner` | **Built by you** with `scripts/build_device_runtime.sh` (step 3 below). |
 
 > **Older docs mention `/work/et-venv` and `/work/aot-venv`.** Those were
 > hand-built on an earlier dev pod (ExecuTorch v1.2.0, torch 2.11.0) and are not
 > part of the image, so they will not exist on a fresh pod. The current stack
-> (ExecuTorch v1.5.1, torch 2.13.0) does not need them: `et-venv` only supplied
+> (ExecuTorch v1.5.1, torch 2.14.1) does not need them: `et-venv` only supplied
 > ExecuTorch core and `cmake`, both of which the SDK venv or the build script now
 > provide, and `aot-venv` was a `--no-deps` overlay, recreated in step 2.
 
@@ -39,8 +39,8 @@ Run these once per pod, after exporting the guardrails below.
 **1. Check the SDK venv.**
 
 ```bash
-VENV=/home/senuser/torch-spyre/.venv
-$VENV/bin/python -c "import torch, torch_spyre; print(torch.__version__)"   # expect 2.13.x
+VENV=/home/senuser/.venv
+$VENV/bin/python -c "import torch, torch_spyre; print(torch.__version__)"   # expect 2.14.x
 $VENV/bin/cmake --version && $VENV/bin/ninja --version
 $VENV/bin/python -c "from executorch.exir import to_edge; print('executorch AOT OK')"
 ```
@@ -110,14 +110,14 @@ keeps the image's torch build; `--no-build-isolation` avoids fetching
 setuptools if the pod has no PyPI access:
 
 ```bash
-/home/senuser/torch-spyre/.venv/bin/pip install --no-deps --no-build-isolation -e /work/executorch-spyre
+/home/senuser/.venv/bin/pip install --no-deps --no-build-isolation -e /work/executorch-spyre
 ```
 
 Run the physical-device regression suite explicitly; it is never part of the
 host test command:
 
 ```bash
-/home/senuser/torch-spyre/.venv/bin/python -m pytest \
+/home/senuser/.venv/bin/python -m pytest \
   executorch/backends/spyre/test_spyre/ -m spyre
 ```
 

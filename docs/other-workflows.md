@@ -20,7 +20,7 @@ See the [notebook instructions](../examples/notebooks/README.md).
 
 ```bash
 python3.12 -m venv .venv-hosttest
-.venv-hosttest/bin/pip install "executorch==1.5.1" "torch==2.13.0+cpu" pytest
+.venv-hosttest/bin/pip install "executorch==1.5.1" "torch==2.14.1+cpu" pytest
 export PYTHONPATH="$PWD:$PYTHONPATH" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 .venv-hosttest/bin/python -m pytest -p no:cacheprovider executorch/backends/spyre/test/
 ```

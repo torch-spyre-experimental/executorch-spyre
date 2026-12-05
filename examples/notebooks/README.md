@@ -28,7 +28,7 @@ The demo is split into two distinct stages:
 ### Software & Version Pinning
 Ensure your environment uses the supported version pins:
 - **Python**: `3.12`
-- **PyTorch**: `2.13.0`
+- **PyTorch**: `2.14.1`
 - **ExecuTorch**: `1.5.1`
 
 ---
@@ -37,7 +37,7 @@ Ensure your environment uses the supported version pins:
 
 ### 1. Create a Dedicated Python 3.12 Virtual Environment
 
-Create and activate a standalone Python 3.12 virtual environment (or use the pre-configured `/home/senuser/torch-spyre/.venv` on the Spyre dev pod):
+Create and activate a standalone Python 3.12 virtual environment (or use the pre-configured `/home/senuser/.venv` on the Spyre dev pod):
 
 ```bash
 # Create virtual environment
@@ -46,7 +46,7 @@ source .venv-notebook/bin/activate
 
 # Upgrade pip and install core dependencies
 pip install --upgrade pip
-pip install "torch==2.13.0" "executorch==1.5.1" ipykernel jupyterlab
+pip install "torch==2.14.1" "executorch==1.5.1" ipykernel jupyterlab
 ```
 
 ### 2. Install ExecuTorch-Spyre in Editable Mode
