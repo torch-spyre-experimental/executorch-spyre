@@ -16,11 +16,10 @@ Status (tracked in issue #2):
 | ETRecord export (`--etrecord`) and the delegate debug map | Available |
 | Devtools-enabled runtime build and runner flags (`--etdump_path`) | Available |
 | ETDump op-level events (CPU-fallback ops, one `DELEGATE_CALL` per delegate) | Available |
-| Events *inside* the Spyre delegate (h2d / alloc / launch / sync / d2h, per kernel) | Not yet (planned) |
+| Phase events *inside* the Spyre delegate (`init`, `h2d`, `alloc`, `launch_submit`, `device_sync`, `d2h`) | Available |
+| Per-kernel events (`k0`, `b1/k0`, ...) | Available with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` (see below) |
 | Delegate outputs / intermediates in the debug buffer | Not yet (planned) |
-
-Until the in-delegate events land, a Spyre delegate shows up in the Inspector
-as a single `DELEGATE_CALL` row.
+| Device-side kernel timestamps | Not yet (open decision) |
 
 ## 1. Export with an ETRecord
 
@@ -99,14 +98,47 @@ Spyre pod, in allowlist mode):
    Method::execute
 ```
 
+### Events inside the Spyre delegate
+
+Each delegate call reports its phases to the ETDump. Their names are the
+delegate debug ids that the AOT `debug_handle_map` maps to the partition's
+nodes, so the Inspector links each row to its source ops:
+
+| Event | What it times |
+|---|---|
+| `init` | The delegate's whole `init()` (tar extract + `prepareKernel` of every kernel). Logged once per delegate at load. |
+| `h2d` | Host-to-device input copies, including weight-cache lookups. |
+| `alloc` | Device allocation of outputs, the scratch pool and inter-kernel buffers. |
+| `launch_submit` | Submitting every kernel (`launchJobPlan` only enqueues). |
+| `device_sync` | Waiting for the device: where the actual compute time shows up. |
+| `d2h` | Device-to-host output copies. |
+
+`h2d` and `launch_submit` carry metadata: the selected shape bucket and
+`shape_key`, the number of host-to-device copies and weight-cache hits, and the
+kernel count.
+
+**Per-kernel times.** Kernels are only enqueued and the device is synced once,
+so by default there is no per-kernel time to report. Set
+`EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` to sync after every kernel; each one is
+then logged under its id (`k{k}`, or `b{b}/k{k}` for a bucketed `.pte`). This
+serializes submission, so use these numbers to find relative hotspots, not as
+production timings, and do not expect them to add up to a normal
+`device_sync`.
+
+The existing `EXECUTORCH_SPYRE_PROFILE=1` log lines are unchanged and
+independent of the ETDump.
+
 ## 4. Inspect
 
 ```python
-from executorch.devtools import Inspector
+from executorch.backends.spyre.devtools import inspect_run
 
-insp = Inspector(etdump_path="out/lin/lin.etdp", etrecord="out/lin/lin.etrecord")
-insp.print_data_tabular()
+insp = inspect_run("out/lin/lin.etdp", "out/lin/lin.etrecord")
 ```
+
+`inspect_run` opens the ExecuTorch `Inspector` with the Spyre metadata parser
+(`spyre_delegate_metadata_parser`) and prints the table. The same parser can
+be passed to `Inspector(..., delegate_metadata_parser=...)` directly.
 
 ## See also
 

@@ -364,4 +364,50 @@ if(EXECUTORCH_BUILD_SPYRE_TESTS)
                              PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(spyre_devtools_args_test PRIVATE GTest::gtest_main)
   gtest_discover_tests(spyre_devtools_args_test)
+
+  # runtime/SpyreTracing.h (the delegate's devtools events) against a fake
+  # EventTracer. Unlike the tests above it needs ExecuTorch's runtime headers
+  # and its PAL clock (pal_current_ticks), i.e. an ExecuTorch SOURCE tree, but
+  # still no torch, no Spyre stack and no ExecuTorch build: the header-only
+  # event-tracer API plus five PAL sources. CI provides a shallow sparse
+  # checkout of runtime/ (see .github/workflows/ci.yml); without one the test
+  # is skipped with a message.
+  set(_spyre_et_pal_srcs
+      ${EXECUTORCH_ROOT}/runtime/platform/abort.cpp
+      ${EXECUTORCH_ROOT}/runtime/platform/log.cpp
+      ${EXECUTORCH_ROOT}/runtime/platform/platform.cpp
+      ${EXECUTORCH_ROOT}/runtime/platform/runtime.cpp
+      ${EXECUTORCH_ROOT}/runtime/platform/default/posix.cpp)
+  set(_spyre_have_et_runtime TRUE)
+  foreach(_f ${_spyre_et_pal_srcs}
+          ${EXECUTORCH_ROOT}/runtime/core/event_tracer_hooks_delegate.h)
+    if(NOT EXISTS "${_f}")
+      set(_spyre_have_et_runtime FALSE)
+    endif()
+  endforeach()
+  if(_spyre_have_et_runtime)
+    # ExecuTorch headers are included as <executorch/runtime/...>, but the
+    # source tree is not named "executorch": expose it through a symlink.
+    set(_spyre_et_inc "${CMAKE_CURRENT_BINARY_DIR}/spyre_et_include")
+    file(MAKE_DIRECTORY "${_spyre_et_inc}")
+    file(CREATE_LINK "${EXECUTORCH_ROOT}" "${_spyre_et_inc}/executorch"
+         SYMBOLIC)
+    add_executable(spyre_tracing_test
+                   ${CMAKE_CURRENT_SOURCE_DIR}/test/SpyreTracingTest.cpp
+                   ${_spyre_et_pal_srcs})
+    target_compile_features(spyre_tracing_test PRIVATE cxx_std_20)
+    target_compile_definitions(spyre_tracing_test
+                               PRIVATE ET_EVENT_TRACER_ENABLED
+                                       C10_USING_CUSTOM_GENERATED_MACROS)
+    target_include_directories(
+      spyre_tracing_test
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} "${_spyre_et_inc}"
+              "${EXECUTORCH_ROOT}/runtime/core/portable_type/c10")
+    target_link_libraries(spyre_tracing_test PRIVATE GTest::gtest_main)
+    gtest_discover_tests(spyre_tracing_test)
+  else()
+    message(STATUS
+      "Spyre tests: spyre_tracing_test skipped (no ExecuTorch runtime/ sources "
+      "under EXECUTORCH_ROOT=${EXECUTORCH_ROOT})")
+  endif()
 endif()

@@ -59,6 +59,7 @@
 // own dependency-free header so it can be unit tested off-device; see
 // test/SpyrePayloadTest.cpp. Pulls nlohmann/json.hpp.
 #include "SpyrePayload.h"
+#include "SpyreTracing.h"
 // ET-side SpyreTensorLayout boundary (payload device_layout -> torch-spyre).
 #include "SpyreLayoutBridge.h"
 
@@ -315,6 +316,9 @@ std::string describe_dynamic_shape(
 struct PreparedKernel {
   std::unique_ptr<::spyre::JobPlan> plan;
   std::vector<LaunchEntry> launch_layout;
+  // Delegate debug id from the payload header ("k0", "b1/k0", ...); empty for
+  // a .pte exported before ids existed. Used only for devtools kernel events.
+  std::string debug_id;
 };
 
 // One prepared shape bucket (Phase 7 Track 2): the compiled JobPlan(s) for one
@@ -481,6 +485,8 @@ class SpyreBackend final : public BackendInterface {
     const bool prof = profile_enabled();
     const int inst = g_profile_delegate_seq.fetch_add(1);
     const auto t_init0 = ProfileClock::now();
+    // Devtools: the whole init() as one "init" event (closed on every return).
+    PhaseScope init_event(context.event_tracer(), kPhaseInit);
 
     const auto* bytes = static_cast<const uint8_t*>(processed->data());
     const size_t total = processed->size();
@@ -577,8 +583,8 @@ class SpyreBackend final : public BackendInterface {
                                  "for bucket %zu kernel %zu "
                                  "(%s)",
                                  b, k, spyrecode_dir.c_str());
-        prepared.kernels.push_back(
-            PreparedKernel{std::move(plan), kdesc.launch_layout});
+        prepared.kernels.push_back(PreparedKernel{
+            std::move(plan), kdesc.launch_layout, kdesc.debug_id});
         ++n_kernels_prepared;
       }
       ET_CHECK_OR_RETURN_ERROR(
@@ -670,8 +676,9 @@ class SpyreBackend final : public BackendInterface {
 
   Error execute(BackendExecutionContext& context, DelegateHandle* handle_,
                 Span<EValue*> args) const override {
-    (void)context;
     auto* handle = static_cast<SpyreHandle*>(handle_);
+    // Devtools event tracer; null when no tracer is attached (the common case).
+    ::executorch::runtime::EventTracer* const tracer = context.event_tracer();
     const bool prof = profile_enabled();  // Phase 9: per-phase execute() timing
     const size_t n_in = handle->n_inputs;
     const size_t n_out = handle->n_outputs;
@@ -785,6 +792,7 @@ class SpyreBackend final : public BackendInterface {
       // this point. Default-constructed at::Tensor is "undefined" (no storage),
       // which is the "not yet cached" sentinel.
       const auto t_h2d0 = ProfileClock::now();
+      PhaseScope h2d_event(tracer, kPhaseH2d);
       if (handle->weight_cache.empty()) {
         handle->weight_cache.resize(n_in);  // all undefined; populated below
       }
@@ -926,6 +934,14 @@ class SpyreBackend final : public BackendInterface {
         }
       }
       const double h2d_ms = profile_ms_since(t_h2d0);
+      if (tracer != nullptr) {
+        PhaseMetadata m;
+        m.bucket = static_cast<int>(bucket - handle->buckets.data());
+        m.shape_key = bucket->shape_key;
+        m.n_h2d = static_cast<long long>(n_h2d);
+        m.n_cache_hit = static_cast<long long>(n_hit);
+        h2d_event.end(m.encode());
+      }
       if (prof) {
         ET_LOG(Info,
                "[SPYRE_PERSIST] delegate=%d execute n_h2d=%zu n_hit=%zu "
@@ -935,6 +951,7 @@ class SpyreBackend final : public BackendInterface {
 
       // Device-side allocation (outputs + shared pool + inter-kernel buffers).
       const auto t_alloc0 = ProfileClock::now();
+      PhaseScope alloc_event(tracer, kPhaseAlloc);
 
       // Outputs: pre-allocate on the device; keep handles so we can copy back.
       // ExecuTorch's memory planner sizes each delegate output EValue at the
@@ -1061,7 +1078,12 @@ class SpyreBackend final : public BackendInterface {
         }
       }
       const double alloc_ms = profile_ms_since(t_alloc0);
+      alloc_event.end();
       const auto t_launch0 = ProfileClock::now();
+      // Per-kernel devtools events need a sync after each launch (otherwise
+      // launchJobPlan only enqueues). Off by default: it serializes submission.
+      const bool sync_each = sync_each_kernel_enabled();
+      PhaseScope launch_event(tracer, kPhaseLaunchSubmit);
 
       // Launch each kernel in wire (scheduler) order, assembling its args from
       // its own launch_layout. Intermediates thread producer->consumer through
@@ -1120,17 +1142,32 @@ class SpyreBackend final : public BackendInterface {
                   ki);
           }
         }
+        const et_timestamp_t k_t0 =
+            (sync_each && tracer != nullptr) ? now_ticks() : 0;
         ::spyre::launchJobPlan(*pk.plan, dev_args);
+        if (sync_each) {
+          ::spyre::synchronizeDevice(spyre_dev);
+          log_kernel(tracer, pk.debug_id, k_t0, now_ticks());
+        }
       }
       // launchJobPlan only enqueues; the launch loop above is the async submit
       // cost. The real device compute is awaited at synchronizeDevice below, so
       // sync_ms — not launch_ms — is where the on-device time actually lands.
       const double launch_ms = profile_ms_since(t_launch0);
+      if (tracer != nullptr) {
+        PhaseMetadata m;
+        m.bucket = static_cast<int>(bucket - handle->buckets.data());
+        m.n_kernels = static_cast<long long>(bucket->kernels.size());
+        launch_event.end(m.encode());
+      }
 
       // One device sync after the whole launch chain (kernels are enqueued in
       // order; the intermediates keep the data dependency on-device).
       const auto t_sync0 = ProfileClock::now();
-      ::spyre::synchronizeDevice(spyre_dev);
+      {
+        PhaseScope sync_event(tracer, kPhaseDeviceSync);
+        ::spyre::synchronizeDevice(spyre_dev);
+      }
       const double sync_ms = profile_ms_since(t_sync0);
 
       // --- Phase B: KV-state capture (ping-pong)
@@ -1193,6 +1230,7 @@ class SpyreBackend final : public BackendInterface {
       // Skipping avoids an unnecessary D2H DMA per KV cache slice per decode
       // step.
       const auto t_d2h0 = ProfileClock::now();
+      PhaseScope d2h_event(tracer, kPhaseD2h);
       //
       // ExecuTorch's memory planner sizes each delegate output EValue at the
       // upper-bound trace shape (the largest bucket) and marks it STATIC --
@@ -1224,6 +1262,7 @@ class SpyreBackend final : public BackendInterface {
             static_cast<size_t>(host.nbytes()), out.nbytes());
         std::memcpy(out.mutable_data_ptr(), host.data_ptr(), host.nbytes());
       }
+      d2h_event.end();
       if (prof) {
         const double d2h_ms = profile_ms_since(t_d2h0);
         ET_LOG(Info,

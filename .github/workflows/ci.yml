@@ -126,12 +126,24 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 20
     env:
-      GTEST_MIN_PASSED: 24
+      # 57 dependency-free tests + 9 SpyreTracing tests (need the ET checkout
+      # below); a floor above 57 fails the job if the tracing test is skipped.
+      GTEST_MIN_PASSED: 66
 
     steps:
       # The host-only test build needs gtest + nlohmann-json only, not the
       # third_party submodules.
       - uses: actions/checkout@v4
+
+      # spyre_tracing_test needs ExecuTorch's runtime/ headers and PAL sources
+      # (no ExecuTorch build). A shallow sparse checkout of the pinned tag keeps
+      # this to a few MB.
+      - name: Fetch ExecuTorch runtime/ (sparse)
+        run: |
+          ET=$(python3 -c "import json; print(json.load(open('compatibility-manifest.json'))['executorch'])")
+          git clone --depth 1 --branch "v$ET" --filter=blob:none --sparse \
+            https://github.com/pytorch/executorch.git "$RUNNER_TEMP/et-src"
+          git -C "$RUNNER_TEMP/et-src" sparse-checkout set runtime
 
       - name: Install build dependencies
         run: |
@@ -150,7 +162,8 @@ jobs:
           cmake -S . -B "$RUNNER_TEMP/spyre-build" \
             -DEXECUTORCH_BUILD_SPYRE=OFF \
             -DEXECUTORCH_BUILD_SPYRE_TESTS=ON \
-            -DNLOHMANN_JSON_INCLUDE_DIR="$INC"
+            -DNLOHMANN_JSON_INCLUDE_DIR="$INC" \
+            -DEXECUTORCH_ROOT="$RUNNER_TEMP/et-src"
 
       - name: Build
         run: cmake --build "$RUNNER_TEMP/spyre-build" --parallel
