@@ -67,10 +67,21 @@ markers = [
 # belong to the ExecuTorch wheel (``executorch.backends`` is a regular package
 # there), so they must not be claimed here: listing the leaf packages makes the
 # editable-install finder map ``executorch.backends.spyre`` itself, and a regular
-# install drops it inside the wheel's ``executorch/backends/``.
+# install drops it inside the wheel's ``executorch/backends/``. Test suites stay in
+# the sdist/repo and are not shipped in the wheel.
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["executorch.backends.spyre*", "executorch.backends.spyre2*"]
+exclude = [
+    "executorch.backends.spyre.test",
+    "executorch.backends.spyre.test.*",
+    "executorch.backends.spyre.test_spyre",
+    "executorch.backends.spyre.test_spyre.*",
+    "executorch.backends.spyre2.test",
+    "executorch.backends.spyre2.test.*",
+    "executorch.backends.spyre2.test_spyre",
+    "executorch.backends.spyre2.test_spyre.*",
+]
 
 [tool.setuptools.package-data]
 "executorch.backends.spyre.coverage" = ["*.yaml"]
