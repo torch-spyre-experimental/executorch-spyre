@@ -1265,6 +1265,46 @@ class SpyreBackend final : public BackendInterface {
         std::memcpy(out.mutable_data_ptr(), host.data_ptr(), host.nbytes());
       }
       d2h_event.end();
+      // Devtools (--debug_level outputs|intermediates): log each output the
+      // host received, under out{j}, for Inspector.calculate_numeric_gap.
+      // kv_state captures never leave the device and are not logged. Logged
+      // after d2h so the copies are not counted in its time.
+      //
+      // A bucketed payload writes a smaller bucket's result into the FRONT of
+      // the statically planned (largest-bucket) ET buffer (see above), so log
+      // a view with the selected bucket's true shape, not the planned shape.
+      if (want_outputs(tracer)) {
+        for (size_t i = 0; i < n_out; ++i) {
+          if (handle->et_out_of[i] < 0 || (!handle->kv_out_skip_d2h.empty() &&
+                                           handle->kv_out_skip_d2h[i])) {
+            continue;
+          }
+          const Tensor& planned =
+              args[static_cast<size_t>(handle->et_out_of[i])]->toTensor();
+          const auto& shape = out_shapes[i];
+          if (shape.empty() ||
+              static_cast<size_t>(planned.dim()) != shape.size()) {
+            log_output(tracer, i, planned);
+            continue;
+          }
+          std::vector<Tensor::SizesType> sizes(shape.begin(), shape.end());
+          std::vector<Tensor::DimOrderType> dim_order(shape.size());
+          std::vector<Tensor::StridesType> strides(shape.size());
+          for (size_t d = 0; d < shape.size(); ++d) {
+            dim_order[d] = static_cast<Tensor::DimOrderType>(d);
+          }
+          Tensor::StridesType st = 1;
+          for (size_t d = shape.size(); d-- > 0;) {
+            strides[d] = st;
+            st *= sizes[d];
+          }
+          ::executorch::aten::TensorImpl view_impl(
+              planned.scalar_type(), static_cast<ssize_t>(shape.size()),
+              sizes.data(), const_cast<void*>(planned.const_data_ptr()),
+              dim_order.data(), strides.data());
+          log_output(tracer, i, Tensor(&view_impl));
+        }
+      }
       if (prof) {
         const double d2h_ms = profile_ms_since(t_d2h0);
         ET_LOG(Info,

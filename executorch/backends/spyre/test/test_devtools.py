@@ -37,6 +37,7 @@ from executorch.backends.spyre.devtools import (  # noqa: E402
     PHASE_IDS,
     build_debug_handle_map,
     kernel_debug_id,
+    output_debug_id,
     partition_debug_handles,
 )
 from executorch.backends.spyre import SpyrePartitioner  # noqa: E402
@@ -173,8 +174,11 @@ def _assert_map_is_complete(result: PreprocessResult, edge_program):
     assert set().union(*map(set, m.values())) == all_handles
     # ... every phase id is present ...
     assert set(PHASE_IDS) <= set(m)
-    # ... and every kernel id written in the header has an entry.
+    # ... every delegate output has an out{j} entry ...
     header = _header(result.processed_bytes)
+    out_ids = {output_debug_id(j) for j in range(header["n_outputs"])}
+    assert out_ids <= set(m)
+    # ... and every kernel id written in the header has an entry.
     kernels = header.get("kernels") or [
         k for b in header["buckets"] for k in b["kernels"]
     ]
@@ -182,7 +186,7 @@ def _assert_map_is_complete(result: PreprocessResult, edge_program):
     assert ids and len(ids) == len(set(ids))
     assert set(ids) <= set(m)
     # Nothing else (a stale id would show up as an unattributed event).
-    assert set(m) == set(PHASE_IDS) | set(ids)
+    assert set(m) == set(PHASE_IDS) | set(ids) | out_ids
     return ids
 
 
@@ -249,7 +253,7 @@ def stub_preprocess_with_map(monkeypatch):
         payload = struct.pack("<I", len(raw)) + raw
         return PreprocessResult(
             processed_bytes=payload,
-            debug_handle_map=build_debug_handle_map(handles, ["k0"]),
+            debug_handle_map=build_debug_handle_map(handles, ["k0"], n_outputs=1),
         )
 
     monkeypatch.setattr(SpyreBackend, "preprocess", staticmethod(preprocess))
@@ -276,7 +280,7 @@ def test_etrecord_roundtrip_carries_delegate_map(
     assert [d.id for d in plan.delegates] == ["SpyreBackend"]
     (entry,) = et.delegate_map["forward"].values()
     assert entry["name"] == "SpyreBackend"
-    assert set(entry["delegate_map"]) == set(PHASE_IDS) | {"k0"}
+    assert set(entry["delegate_map"]) == set(PHASE_IDS) | {"k0", "out0"}
 
 
 def test_get_etrecord_requires_generate_etrecord(stub_preprocess_with_map, monkeypatch):
@@ -446,3 +450,161 @@ def test_inspect_run_decodes_spyre_metadata(
     for ev in by_id.values():
         assert ev.delegate_backend_name == "SpyreBackend"
         assert {"aten.addmm.default", "aten.relu.default"} <= set(ev.op_types)
+
+
+# --- M4a: delegate outputs + numeric gap ------------------------------------------
+
+
+def test_output_debug_id():
+    assert output_debug_id(0) == "out0"
+    assert output_debug_id(3) == "out3"
+    with pytest.raises(ValueError):
+        output_debug_id(-1)
+
+
+def test_map_has_output_ids_covering_the_partition():
+    m = build_debug_handle_map([4, 2], ["k0"], n_outputs=2)
+    assert m["out0"] == m["out1"] == (2, 4)
+    assert "out2" not in m
+
+
+def test_output_ids_match_the_runtime_header():
+    # Mirror of SpyreTracingTest.OutputIdsMatchTheAotMap.
+    from pathlib import Path
+
+    hdr = (Path(devtools.__file__).parent / "runtime" / "SpyreTracing.h").read_text()
+    assert 'return "out" + std::to_string(index);' in hdr
+
+
+def test_save_etrecord_records_representative_inputs(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    from executorch.devtools import parse_etrecord
+
+    x = torch.randn(2, 64)
+    et = _lower()
+    devtools.save_etrecord(et, tmp_path / "r.etrecord", (x,))
+    rec = parse_etrecord(str(tmp_path / "r.etrecord"))
+    (inp,) = rec._representative_inputs
+    assert torch.equal(inp[0], x)
+
+
+def _gap_fixture(tmp_path, offset=0.01):
+    """Lower the MLP (stubbed compile), save an ETRecord with its inputs, and
+    write an ETDump + debug buffer shaped like a devtools run at
+    --debug_level outputs: Spyre phase rows plus out0 holding the device
+    output (here: the CPU output + ``offset``)."""
+    from executorch.devtools.etdump import schema_flatcc as sc
+    from executorch.devtools.etdump.serialize import serialize_to_etdump_flatcc
+
+    torch.manual_seed(0)
+    mod = MLP().eval()
+    x = torch.randn(2, 64)
+    edge = to_edge(torch.export.export(mod, (x,)), generate_etrecord=True)
+    et = edge.to_backend(SpyrePartitioner()).to_executorch()
+    rec = tmp_path / "m.etrecord"
+    devtools.save_etrecord(et, rec, (x,))
+    (iid,) = et.delegate_map["forward"]
+
+    y = (mod(x).detach() + offset).contiguous()
+    buf = tmp_path / "m.etdp.debug.bin"
+    buf.write_bytes(y.numpy().tobytes())
+
+    def prof(did, t):
+        return sc.Event(
+            profile_event=sc.ProfileEvent(
+                name="",
+                chain_index=0,
+                instruction_id=iid,
+                delegate_debug_id_int=-1,
+                delegate_debug_id_str=did,
+                delegate_debug_metadata=b"",
+                start_time=t,
+                end_time=t + 5,
+            ),
+            allocation_event=None,
+            debug_event=None,
+        )
+
+    out0 = sc.Event(
+        profile_event=None,
+        allocation_event=None,
+        debug_event=sc.DebugEvent(
+            name="",
+            chain_index=0,
+            instruction_id=iid,
+            delegate_debug_id_int=-1,
+            delegate_debug_id_str="out0",
+            debug_entry=sc.Value(
+                val=sc.ValueType.TENSOR.value,
+                tensor=sc.Tensor(
+                    scalar_type=sc.ScalarType.FLOAT,
+                    sizes=list(y.shape),
+                    strides=[y.shape[1], 1],
+                    offset=0,
+                ),
+                tensor_list=None,
+                int_value=None,
+                float_value=None,
+                double_value=None,
+                bool_value=None,
+                output=None,
+            ),
+        ),
+    )
+    events = [prof(p, 10 * i) for i, p in enumerate(PHASE_IDS[1:])] + [out0]
+    events.append(
+        sc.Event(
+            profile_event=sc.ProfileEvent(
+                name="DELEGATE_CALL",
+                chain_index=0,
+                instruction_id=iid,
+                delegate_debug_id_int=-1,
+                delegate_debug_id_str="",
+                delegate_debug_metadata=b"",
+                start_time=0,
+                end_time=100,
+            ),
+            allocation_event=None,
+            debug_event=None,
+        )
+    )
+    run = sc.RunData(
+        name="Execute", bundled_input_index=-1, allocators=[], events=events
+    )
+    blob = serialize_to_etdump_flatcc(sc.ETDumpFlatCC(version=0, run_data=[run]))
+    etdp = tmp_path / "m.etdp"
+    etdp.write_bytes(struct.pack("<I", len(blob)) + blob)
+    return etdp, rec, buf, y
+
+
+def test_numeric_gap_compares_delegate_output_with_reference(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    etdp, rec, buf, y = _gap_fixture(tmp_path, offset=0.01)
+    df = devtools.numeric_gap(etdp, rec, buf, "L1")
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert list(row["runtime_ops"]) == ["out0"]
+    assert {"linear", "relu", "linear_1"} <= set(row["aot_ops"])
+    assert row["gap"][0] == pytest.approx(0.01 * y.numel(), rel=1e-3)
+
+
+def test_max_abs_error_matches_the_injected_offset(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    etdp, rec, buf, _ = _gap_fixture(tmp_path, offset=0.0625)
+    (gap,) = devtools.max_abs_error(etdp, rec, buf)["gap"].iloc[0]
+    assert gap == pytest.approx(0.0625, abs=1e-6)
+
+
+def test_numeric_gap_needs_a_debug_buffer(
+    tmp_path, stub_preprocess_with_map, monkeypatch
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    etdp, rec, _, _ = _gap_fixture(tmp_path)
+    with pytest.raises(FileNotFoundError, match="--debug_level outputs"):
+        devtools.numeric_gap(etdp, rec, tmp_path / "missing.bin")

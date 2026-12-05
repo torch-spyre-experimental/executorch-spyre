@@ -369,15 +369,19 @@ if(EXECUTORCH_BUILD_SPYRE_TESTS)
   # EventTracer. Unlike the tests above it needs ExecuTorch's runtime headers
   # and its PAL clock (pal_current_ticks), i.e. an ExecuTorch SOURCE tree, but
   # still no torch, no Spyre stack and no ExecuTorch build: the header-only
-  # event-tracer API plus five PAL sources. CI provides a shallow sparse
+  # event-tracer API plus five PAL sources and the portable TensorImpl. CI provides a shallow sparse
   # checkout of runtime/ (see .github/workflows/ci.yml); without one the test
   # is skipped with a message.
+  # PAL sources (the tick clock) plus the portable TensorImpl, which the
+  # output-logging test constructs a tensor with.
   set(_spyre_et_pal_srcs
       ${EXECUTORCH_ROOT}/runtime/platform/abort.cpp
       ${EXECUTORCH_ROOT}/runtime/platform/log.cpp
       ${EXECUTORCH_ROOT}/runtime/platform/platform.cpp
       ${EXECUTORCH_ROOT}/runtime/platform/runtime.cpp
-      ${EXECUTORCH_ROOT}/runtime/platform/default/posix.cpp)
+      ${EXECUTORCH_ROOT}/runtime/platform/default/posix.cpp
+      ${EXECUTORCH_ROOT}/runtime/core/portable_type/tensor_impl.cpp
+      ${EXECUTORCH_ROOT}/runtime/core/exec_aten/util/tensor_shape_to_c_string.cpp)
   set(_spyre_have_et_runtime TRUE)
   foreach(_f ${_spyre_et_pal_srcs}
           ${EXECUTORCH_ROOT}/runtime/core/event_tracer_hooks_delegate.h)

@@ -319,6 +319,8 @@ class Spyre2Backend(BackendDetails):
         return PreprocessResult(
             processed_bytes=_pack_payload(header, tar_bytes),
             debug_handle_map=build_debug_handle_map(
-                partition_debug_handles(gm), [kernel_debug_id(0)]
+                partition_debug_handles(gm),
+                [kernel_debug_id(0)],
+                n_outputs=len(output_specs),
             ),
         )

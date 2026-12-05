@@ -19,7 +19,8 @@ Status (tracked in issue #2):
 | Phase events *inside* the Spyre delegate (`h2d`, `alloc`, `launch_submit`, `device_sync`, `d2h`) | Available |
 | Per-delegate `init` event | Not emitted (ExecuTorch limitation, see below) |
 | Per-kernel events (`k0`, `b1/k0`, ...) | Available with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` (see below) |
-| Delegate outputs / intermediates in the debug buffer | Not yet (planned) |
+| Delegate outputs in the debug buffer (`--debug_level outputs`) and the numeric gap | Available |
+| Per-kernel intermediates in the debug buffer | Not yet (planned) |
 | Device-side kernel timestamps | Not yet (open decision) |
 
 ## 1. Export with an ETRecord
@@ -135,6 +136,42 @@ synced inside it) and `device_sync` drops to almost nothing.
 
 The existing `EXECUTORCH_SPYRE_PROFILE=1` log lines are unchanged and
 independent of the ETDump.
+
+### Delegate outputs and the numeric gap
+
+With `--debug_level outputs` (or `intermediates`) the delegate logs each output
+it returned to the host, after `d2h`, into the debug buffer
+(`PATH.debug.bin`) under the id `out{j}` for output `j`. The export-time map
+ties every `out{j}` to the partition's source ops, so
+`Inspector.calculate_numeric_gap` can compare it with the CPU reference it
+re-computes from the ETRecord.
+
+For that, the ETRecord needs the run's inputs: every exporter's `--etrecord`
+records the example inputs it exported with, so run the model on those same
+inputs (the runner's manifest does).
+
+```python
+from executorch.backends.spyre.devtools import numeric_gap, max_abs_error
+
+numeric_gap("out/lin/lin.etdp", "out/lin/lin.etrecord", "out/lin/lin.etdp.debug.bin", "L1")
+max_abs_error(...)   # same arguments; comparable with the runner's max_abs_err
+```
+
+Notes:
+
+- Outputs that only update the delegate's own KV-cache state never reach the
+  host and are not logged.
+- A bucketed `.pte` is logged at the selected bucket's real shape, but the
+  ETRecord holds only one set of inputs, so compare gaps only for the shape that
+  was exported.
+- ExecuTorch aborts the run if the debug buffer fills up. Size it with
+  `--debug_buffer_size` (default 16 MiB).
+- At this level ExecuTorch's own events for the delegate's *inputs* are also
+  logged; they cost buffer space but are ignored by the comparison.
+- ExecuTorch v1.5.1's Inspector cannot compute a gap while the Spyre phase rows
+  are present (they share the delegate's instruction id and carry no data), so
+  `numeric_gap` drops those rows before comparing. `inspect_run` still shows
+  them.
 
 ## 4. Inspect
 

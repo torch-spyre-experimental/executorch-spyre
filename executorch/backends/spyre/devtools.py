@@ -25,6 +25,11 @@ AOT side (this module, host-only):
     (v3, bucketed) -- each maps to that kernel's edge nodes. Until fine
     kernel->node attribution lands they map to the whole partition too.
 
+  - output ids from :func:`output_debug_id` -- ``out{j}`` for delegate output
+    ``j`` -- each maps to the whole partition. The runtime logs the delegate's
+    outputs under these ids at ``--debug_level outputs``, so the Inspector can
+    compare them with the AOT reference (:func:`numeric_gap`).
+
   ``preprocess`` writes each kernel's id into its header entry (``debug_id``),
   so the C++ runtime never builds names itself, and returns the map as
   ``PreprocessResult.debug_handle_map``.
@@ -64,6 +69,16 @@ def kernel_debug_id(kernel: int, bucket: Optional[int] = None) -> str:
     return f"k{kernel}" if bucket is None else f"b{bucket}/k{kernel}"
 
 
+def output_debug_id(index: int) -> str:
+    """Delegate debug id under which the runtime logs delegate output ``index``.
+
+    Must match ``output_debug_id()`` in ``runtime/SpyreTracing.h``.
+    """
+    if index < 0:
+        raise ValueError(f"negative output index: {index}")
+    return f"out{index}"
+
+
 def partition_debug_handles(graph_module: torch.fx.GraphModule) -> Tuple[int, ...]:
     """Sorted, de-duplicated debug handles of every ``call_function`` node.
 
@@ -88,14 +103,16 @@ def build_debug_handle_map(
     handles: Sequence[int],
     kernel_ids: Iterable[str] = (),
     kernel_handles: Optional[Dict[str, Sequence[int]]] = None,
+    n_outputs: int = 0,
 ) -> Optional[Dict[str, Tuple[int, ...]]]:
     """Build the delegate's ``debug_handle_map`` (string keys only).
 
-    Every phase id and every id in ``kernel_ids`` gets an entry. A kernel maps
-    to ``kernel_handles[kid]`` when given (fine attribution), else to all of
-    ``handles`` (coarse attribution). Returns ``None`` when the partition has no
-    debug handles at all -- ExecuTorch then records no delegate map, exactly as
-    before this was added.
+    Every phase id, every id in ``kernel_ids`` and ``out0`` .. ``out{n-1}`` for
+    the ``n_outputs`` delegate outputs get an entry. A kernel maps to
+    ``kernel_handles[kid]`` when given (fine attribution), else to all of
+    ``handles`` (coarse attribution); an output maps to the whole partition.
+    Returns ``None`` when the partition has no debug handles at all --
+    ExecuTorch then records no delegate map, exactly as before this was added.
     """
     all_handles = tuple(sorted(set(handles)))
     if not all_handles:
@@ -107,6 +124,11 @@ def build_debug_handle_map(
             raise ValueError(f"duplicate delegate debug id {kid!r}")
         fine = tuple(sorted(set(kernel_handles.get(kid, ())) & set(all_handles)))
         out[kid] = fine or all_handles
+    for j in range(n_outputs):
+        oid = output_debug_id(j)
+        if oid in out:
+            raise ValueError(f"duplicate delegate debug id {oid!r}")
+        out[oid] = all_handles
     return out
 
 
@@ -198,14 +220,102 @@ def add_etrecord_arg(ap) -> None:
     )
 
 
-def save_etrecord(et_program, path: "str | os.PathLike") -> None:
+def save_etrecord(
+    et_program, path: "str | os.PathLike", inputs: Optional[Sequence] = None
+) -> None:
     """Write the ETRecord of an ``ExecutorchProgramManager`` to ``path``.
 
     The program must come from ``to_edge(..., generate_etrecord=True)`` followed
     by ``to_backend`` / ``to_executorch``; ExecuTorch carries the record through
     both and adds the lowered program and its delegate debug maps.
+
+    ``inputs`` are the forward inputs the run will use (the exporter's example
+    inputs). They are recorded as the ETRecord's representative inputs, which
+    ``Inspector.calculate_numeric_gap`` replays on the CPU to get the reference
+    it compares the device outputs with. Without them the gap cannot be
+    computed. The comparison is only meaningful when the runner feeds exactly
+    these inputs: a single-case run of a static export. A bucketed export's
+    manifest cases use other shapes, so their gaps are not comparable.
     """
     parent = os.path.dirname(os.fspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    et_program.get_etrecord().save(os.fspath(path))
+    rec = et_program.get_etrecord()
+    if inputs is not None:
+        rec.update_representative_inputs([tuple(inputs)])
+    rec.save(os.fspath(path))
+
+
+def _gap_inspector(etdump_path, etrecord_path, debug_buffer_path):
+    """An Inspector prepared for ``calculate_numeric_gap`` on a Spyre run.
+
+    ExecuTorch v1.5.1 picks, per group of debug handles, the event with the
+    largest instruction id as the runtime value. The Spyre phase and kernel
+    rows share the delegate's instruction id and handles but carry no data, so
+    one of them can win and the gap fails with ``IndexError``. Keep only the
+    events that carry logged values (the delegate's ``out{j}`` and CPU ops'
+    outputs); the profiling rows are irrelevant to the numeric comparison.
+    """
+    if not os.path.exists(os.fspath(debug_buffer_path)):
+        raise FileNotFoundError(
+            f"{debug_buffer_path}: no debug buffer. Run the runner with "
+            "--etdump_path ... --debug_level outputs"
+        )
+    insp = inspect_run(etdump_path, etrecord_path, debug_buffer_path, print_table=False)
+    for block in insp.event_blocks:
+        block.events = [e for e in block.events if e.debug_data]
+    if not any(block.events for block in insp.event_blocks):
+        raise ValueError(
+            f"{etdump_path}: no logged outputs. Run the runner with "
+            "--debug_level outputs (a devtools build, see docs/devtools.md)"
+        )
+    return insp
+
+
+def numeric_gap(
+    etdump_path: "str | os.PathLike",
+    etrecord_path: "str | os.PathLike",
+    debug_buffer_path: "str | os.PathLike",
+    distance: str = "L1",
+):
+    """Device-vs-reference numeric gap of a Spyre run, as a DataFrame.
+
+    Needs a run with ``--debug_level outputs`` (or ``intermediates``), its debug
+    buffer, and an ETRecord saved with ``inputs`` (see :func:`save_etrecord`).
+    ``distance`` is one of ExecuTorch's ``"L1"``, ``"MSE"``, ``"SNR"``. Each row
+    pairs a group of source ops with the runtime value that covers them: a
+    delegate's output, or a CPU-fallback op's output.
+    """
+    insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
+    return insp.calculate_numeric_gap(distance)
+
+
+def max_abs_error(
+    etdump_path: "str | os.PathLike",
+    etrecord_path: "str | os.PathLike",
+    debug_buffer_path: "str | os.PathLike",
+):
+    """Per-row max absolute error (the runners' ``max_abs_err``) of a run.
+
+    A thin wrapper over :func:`numeric_gap` with a max-abs comparator, so the
+    number can be compared directly with the runner's own MATCH line.
+    """
+    from executorch.devtools.inspector.numerical_comparator.numerical_comparator_base import (
+        NumericalComparatorBase,
+    )
+
+    class _MaxAbs(NumericalComparatorBase):
+        def element_compare(self, a, b) -> float:
+            from executorch.devtools.inspector._inspector_utils import (
+                convert_to_float_tensor,
+            )
+
+            return (
+                (convert_to_float_tensor(a) - convert_to_float_tensor(b))
+                .abs()
+                .max()
+                .item()
+            )
+
+    insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
+    return insp.calculate_numeric_gap(_MaxAbs())

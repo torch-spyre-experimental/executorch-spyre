@@ -151,6 +151,41 @@ inline void log_kernel(::executorch::runtime::EventTracer* tracer,
       start, end);
 }
 
+// Delegate debug id under which delegate output `index` is logged ("out{j}").
+// Must match output_debug_id() in executorch/backends/spyre/devtools.py, whose
+// AOT map gives every out{j} the partition's debug handles.
+inline std::string output_debug_id(std::size_t index) {
+  return "out" + std::to_string(index);
+}
+
+// True when the attached tracer wants delegate outputs: debug level
+// `outputs` or `intermediates`. False (and free) with no tracer, and always
+// false without ET_EVENT_TRACER_ENABLED.
+inline bool want_outputs(::executorch::runtime::EventTracer* tracer) {
+#ifdef ET_EVENT_TRACER_ENABLED
+  return tracer != nullptr &&
+         tracer->event_tracer_debug_level() >=
+             ::executorch::runtime::EventTracerDebugLogLevel::kProgramOutputs;
+#else
+  (void)tracer;
+  return false;
+#endif
+}
+
+// Log one delegate output (an ExecuTorch CPU tensor, after D2H) into the
+// ETDump debug buffer under output_debug_id(index). No-op unless
+// want_outputs(tracer). ETDumpGen aborts if the debug buffer is full, so size
+// it with the runner's --debug_buffer_size.
+inline void log_output(::executorch::runtime::EventTracer* tracer,
+                       std::size_t index,
+                       const ::executorch::aten::Tensor& output) {
+  if (!want_outputs(tracer)) return;
+  const std::string id = output_debug_id(index);
+  ::executorch::runtime::event_tracer_log_output_delegate(
+      tracer, id.c_str(), ::executorch::runtime::kUnsetDelegateDebugIntId,
+      output);
+}
+
 inline et_timestamp_t now_ticks() {
   return ::executorch::runtime::pal_current_ticks();
 }

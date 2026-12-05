@@ -1349,7 +1349,9 @@ class SpyreBackend(BackendDetails):
             return PreprocessResult(
                 processed_bytes=processed,
                 debug_handle_map=build_debug_handle_map(
-                    partition_debug_handles(gm), kernel_ids
+                    partition_debug_handles(gm),
+                    kernel_ids,
+                    n_outputs=len(output_specs),
                 ),
             )
         finally:
@@ -1495,7 +1497,9 @@ class SpyreBackend(BackendDetails):
             return PreprocessResult(
                 processed_bytes=processed,
                 debug_handle_map=build_debug_handle_map(
-                    partition_debug_handles(gm), kernel_ids
+                    partition_debug_handles(gm),
+                    kernel_ids,
+                    n_outputs=len(rep_output_specs or []),
                 ),
             )
         finally:

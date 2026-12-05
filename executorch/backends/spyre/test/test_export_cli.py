@@ -302,6 +302,9 @@ def test_export_etrecord(tmp_path, stub_preprocess):
     rec = parse_etrecord(str(rec_path))
     assert rec.edge_dialect_program is not None
     assert rec._debug_handle_map  # the lowered program's map was recorded
+    # The exporter's inputs are recorded for Inspector.calculate_numeric_gap.
+    (inputs,) = rec._representative_inputs
+    assert len(inputs) == 2  # the "add" registry model takes two tensors
 
 
 def test_export_without_etrecord_writes_none(tmp_path, stub_preprocess):
