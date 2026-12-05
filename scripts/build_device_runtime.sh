@@ -18,7 +18,7 @@
 #   docs/setup-reference.md — "Building the C++ runtime" for details.
 #
 # PINS (see compatibility-manifest.json)
-#   ExecuTorch v1.5.1 == torch 2.13.0 (SDK image torch-spyre 2.0).
+#   ExecuTorch v1.5.1 == torch 2.14.1 (SDK image torch-spyre 2.0).
 #
 # USAGE
 #   Runs long (ET C++ build ~10-20 min on 128 cpu). Drive it detached and poll:
@@ -26,7 +26,7 @@
 #       > /work/build-device-runtime.log 2>&1 &
 #   Then watch for the final "DEVICE RUNTIME READY" / "RC=" marker in the log.
 #
-#   VENV: the torch-spyre venv (torch 2.13 + cmake + ninja). There is no default:
+#   VENV: the torch-spyre venv (torch 2.14 + cmake + ninja). There is no default:
 #   set VENV, or activate the venv so `python` on PATH is its interpreter (VENV is then
 #   its sys.prefix). The script fails clearly if neither gives a usable venv.
 #
@@ -52,7 +52,7 @@ _SCRIPT_DIR=$(cd "$(dirname "$0")"; pwd)
 # --- paths (pod) -------------------------------------------------------------
 # All overridable via env so a different pod layout can retarget them WITHOUT
 # editing this script. The defaults are the canonical dev-pod paths.
-# VENV (device-linked torch 2.13 + cmake/ninja) has no default: a hard-coded pod path
+# VENV (device-linked torch 2.14 + cmake/ninja) has no default: a hard-coded pod path
 # silently selected the wrong stack. Take it from the environment, else from the
 # active python.
 if [ -z "${VENV:-}" ]; then
@@ -81,7 +81,7 @@ mkdir -p "$XDG_CACHE_HOME"
 echo "=== [0] preflight ==="
 test -x "$PY"    || { echo "FATAL: no python at $PY"; exit 2; }
 test -x "$CMAKE" || { echo "FATAL: no cmake at $CMAKE"; exit 2; }
-"$PY" -c "import torch; assert torch.__version__.startswith('2.13'), torch.__version__; print('torch', torch.__version__)"
+"$PY" -c "import torch; assert torch.__version__.startswith('2.14'), torch.__version__; print('torch', torch.__version__)"
 
 echo "=== [1] ET source present? (clone v1.5.1 if missing) ==="
 if [ ! -f "$ET_SRC/CMakeLists.txt" ]; then

@@ -32,11 +32,11 @@ The Jupyter demo, the host-only check, the generic export CLI and the coverage-r
 | Component | Version |
 |-----------|---------|
 | ExecuTorch | v1.5.1 |
-| PyTorch | 2.13.0+cpu |
-| torch-spyre | v0.5.0-rc.3 |
+| PyTorch | 2.14.1+cpu |
+| torch-spyre | v0.6.0.dev503 (4283b158) |
 | Python | 3.12 |
 
-The supported torch-spyre version is **v0.5.0-rc.3**, pinned by the
+The supported torch-spyre version is **v0.6.0.dev503 (4283b158)**, pinned by the
 `third_party/torch-spyre` git submodule and by the SDK 2.0 image. No installable
 torch-spyre package exists yet, so `pyproject.toml` only declares a lower bound in the
 optional `spyre` extra; the submodule pin is authoritative. The host-only check does

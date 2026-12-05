@@ -120,8 +120,8 @@ entry point.
 **Symptom:** The C++ build links successfully but produces runtime ABI errors, or
 `torch.export` produces a `.pte` that the C++ runtime cannot load.
 
-**Background:** ExecuTorch v1.5.1 does not declare a torch pin, so `torch==2.13.0` must be
-installed explicitly. The torch-spyre SDK venv ships torch 2.13.0, matching the `_C.so`
+**Background:** ExecuTorch v1.5.1 does not declare a torch pin, so `torch==2.14.1` must be
+installed explicitly. The torch-spyre SDK venv ships torch 2.14.1, matching the `_C.so`
 ABI. If a different torch version ends up in the environment (for example from running
 the full `install_executorch.sh` examples step, which pulls in `transformers` and
 `torchtune`), the build or runtime will break.
@@ -135,7 +135,7 @@ the full `install_executorch.sh` examples step, which pulls in `transformers` an
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
-| `find_package(Torch)` finds an unexpected torch version | The examples step of `install_executorch.sh` pulled in transitive deps | Reinstall `torch==2.13.0+cpu` in the build venv, or use the torch-spyre SDK venv |
+| `find_package(Torch)` finds an unexpected torch version | The examples step of `install_executorch.sh` pulled in transitive deps | Reinstall `torch==2.14.1+cpu` in the build venv, or use the torch-spyre SDK venv |
 | Runner link fails with undefined `flex::` / `libspyre_comms` references, or the runner aborts with `undefined symbol: _ZN4flex...` | The runner links a different `libflex` / DeepTools / comms than the `_C.so` Python imports (usually `/opt/ibm/spyre` against a torch-spyre built for another stack) | Derive the stack from the `_C.so`, configure into an empty build dir, and verify with `scripts/spyre_env.sh --check <runner>` (see [setup.md](setup-reference.md#the-spyre-stack-must-match-torch-spyres-_cso)) |
 | `TORCH_SPYRE_C_SO` not found | Wrong or stale path | Do not guess: run `scripts/spyre_env.sh --cmake-args` and pass its output to CMake |
 | `SPYRE_RUNTIME_DIR` not found, or headers/libs missing under it | Stale value in the build dir, or a stack different from the `_C.so`'s | Reconfigure into an empty build dir with the values from `scripts/spyre_env.sh --cmake-args` |

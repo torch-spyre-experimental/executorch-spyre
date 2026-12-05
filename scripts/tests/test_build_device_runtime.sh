@@ -93,8 +93,8 @@ make_python_stub() {
 # Minimal python stub
 if echo "\$*" | grep -q "torch.__version__"; then
   echo "torch $ver"
-  # Simulate the assert: fail if version doesn't start with 2.13
-  echo "$ver" | grep -q "^2\\.13" || exit 1
+  # Simulate the assert: fail if version doesn't start with 2.14
+  echo "$ver" | grep -q "^2\\.14" || exit 1
   exit 0
 fi
 if echo "\$*" | grep -q "site.getsitepackages"; then
@@ -248,7 +248,7 @@ echo; echo "--- T2: cmake absent -> exit 2 ---"
 {
   D=$(make_stub_dir t2)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   # deliberately NO cmake stub
   T2OUT=$(env PATH="$D:$PATH" HOME_DIR="$TMPROOT/home" XDG_CACHE_HOME="$TMPROOT/cache" "${SPYRE_VARS[@]}" \
             VENV="$D/.." \
@@ -286,7 +286,7 @@ echo; echo "--- T4: existing ET install -> skip stages 3/4 ---"
 {
   D=$(make_stub_dir t4)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   make_runner_cmake_stub "$D"
   ET_INSTALL="$TMPROOT/t4-et-install"
   RUN_BUILD_T4="$TMPROOT/t4-run-build"
@@ -319,7 +319,7 @@ echo; echo "--- T5: missing lib -> exit 3 ---"
 {
   D=$(make_stub_dir t5)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   # cmake stub that installs all libs EXCEPT libportable_ops_lib.a on --target install.
   # We cannot use make_runner_cmake_stub here because it writes the complete set.
   _T5_INSTALL="$TMPROOT/t5-et-install"
@@ -359,7 +359,7 @@ echo; echo "--- T6: missing executorch-config.cmake -> exit 3 ---"
 {
   D=$(make_stub_dir t6)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   # cmake stub that installs libs but NOT the config file
   cat > "$D/cmake" <<'CMEOF'
 #!/usr/bin/env bash
@@ -399,7 +399,7 @@ echo; echo "--- T7: runner not built -> exit 4 ---"
 {
   D=$(make_stub_dir t7)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   ET_INSTALL="$TMPROOT/t7-et-install"
   ET_SRC_T7="$TMPROOT/t7-et-src"
   # cmake installs ET but does NOT create the runner binary
@@ -440,7 +440,7 @@ echo; echo "--- T8: happy path -> DEVICE RUNTIME READY + RC=0 ---"
 {
   D=$(make_stub_dir t8)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   make_runner_cmake_stub "$D"
   ET_INSTALL="$TMPROOT/t8-et-install"
   ET_SRC_T8="$TMPROOT/t8-et-src"
@@ -468,7 +468,7 @@ echo; echo "--- T9: env overrides respected ---"
 {
   D=$(make_stub_dir t9)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"
+  make_python_stub "$D" "2.14.1"
   make_runner_cmake_stub "$D"
   REPO_T9="$TMPROOT/t9-repo"
   ET_INSTALL_T9="$TMPROOT/t9-et-install"
@@ -499,7 +499,7 @@ echo; echo "--- T10: derivation of the Spyre stack fails -> exit 5 + message ---
 {
   D=$(make_stub_dir t10)
   make_common_stubs "$D"
-  make_python_stub "$D" "2.13.0"      # stub cannot import torch_spyre -> derives nothing
+  make_python_stub "$D" "2.14.1"      # stub cannot import torch_spyre -> derives nothing
   make_cmake_stub_ok "$D"            # never writes a runner binary
   ET_INSTALL="$TMPROOT/t10-et-install"
   ET_SRC_T10="$TMPROOT/t10-et-src"

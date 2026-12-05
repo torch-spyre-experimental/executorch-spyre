@@ -387,11 +387,11 @@ def test_zero_kernel_view_ops_validated_are_not_blocked_in_fallbacklist(monkeypa
 @pytest.mark.parametrize(
     ("installed", "expected"),
     [
-        ("0.5.0rc3", True),
-        ("0.5.0-rc.3", True),
-        ("v0.5.0rc3+gabc123", True),
-        ("0.5.0rc1", False),
+        ("0.6.0.dev503", True),
+        ("v0.6.0.dev503", True),
+        ("0.6.0.dev503+head.g4283b158", True),
         ("0.6.0.dev112", False),
+        ("0.5.0rc3", False),
         ("unknown", False),
     ],
 )
@@ -433,7 +433,7 @@ def test_version_match_does_not_warn(monkeypatch, caplog):
     import importlib.metadata as md
 
     _stub_fallbacks(monkeypatch)
-    monkeypatch.setattr(md, "version", lambda _name: "0.5.0rc3")
+    monkeypatch.setattr(md, "version", lambda _name: "0.6.0.dev503+head.g4283b158")
     with caplog.at_level(logging.WARNING, logger=ap.logger.name):
         SpyrePartitioner(mode="fallbacklist")
     assert caplog.text == ""

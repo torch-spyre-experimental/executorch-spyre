@@ -30,7 +30,7 @@ $(VENV)/bin/python:
 
 .PHONY: install
 install: $(VENV)/bin/python
-	$(VENV)/bin/pip install --quiet "executorch==1.5.1" "torch==2.13.0" pytest
+	$(VENV)/bin/pip install --quiet "executorch==1.5.1" "torch==2.14.1" pytest
 	$(VENV)/bin/pip install --quiet --no-deps -e .
 
 # ── Python tests ──────────────────────────────────────────────────────────────

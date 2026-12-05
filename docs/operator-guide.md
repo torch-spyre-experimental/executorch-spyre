@@ -49,7 +49,7 @@ lists as a fallback that this repo has validated.
 `fallback_ops` is owned by **torch-spyre** (`torch_spyre/ops/fallbacks.py`); this
 repo does not copy it. It changes between torch-spyre releases, so the delegated
 set depends on the installed release. The supported release is
-**v0.5.0-rc.3** (`compatibility-manifest.json`, the `third_party/torch-spyre`
+**v0.6.0.dev503 (4283b158)** (`compatibility-manifest.json`, the `third_party/torch-spyre`
 submodule, and `SUPPORTED_TORCH_SPYRE` in `spyre_partitioner.py`, kept in sync by a
 host test). At partition time in `fallbacklist` mode the partitioner:
 

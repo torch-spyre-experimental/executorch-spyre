@@ -125,7 +125,7 @@ _UNVALIDATED_ALIASES: dict[str, str] = {
 
 # The torch-spyre release this repo is validated against. Must match
 # ``torch_spyre`` in compatibility-manifest.json (checked by a host test).
-SUPPORTED_TORCH_SPYRE = "0.5.0rc3"
+SUPPORTED_TORCH_SPYRE = "0.6.0.dev503"
 
 
 def _aten_name(node) -> Optional[str]:

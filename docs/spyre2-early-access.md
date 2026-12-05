@@ -130,7 +130,7 @@ cd executorch-spyre
 
 # Use the same Python 3.12 venv from the spyre host check, or create one:
 python3.12 -m venv .venv-hosttest
-./.venv-hosttest/bin/python -m pip install "executorch==1.5.1" "torch==2.13.0" pytest
+./.venv-hosttest/bin/python -m pip install "executorch==1.5.1" "torch==2.14.1" pytest
 
 export PYTHONPATH="$PWD:$PYTHONPATH"
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
