@@ -136,7 +136,26 @@ if(EXECUTORCH_SPYRE_DEVTOOLS)
       "(scripts/build_device_runtime.sh: SPYRE_DEVTOOLS=1), or configure "
       "without -DEXECUTORCH_SPYRE_DEVTOOLS=ON.")
   endif()
-  message(STATUS "Spyre runners: devtools (ETDump) enabled")
+  # ExecuTorch's install step ships the etdump libraries but not their headers.
+  # The runners include <executorch/devtools/etdump/etdump_flatcc.h>, which needs
+  # only ExecuTorch's own runtime headers (flatcc stays a forward declaration),
+  # so take it from the ExecuTorch source tree (EXECUTORCH_ROOT, the same tree
+  # that provides tools/cmake). The source tree is not named "executorch", so
+  # expose its devtools/ directory as executorch/devtools/ via a symlink in the
+  # build dir.
+  set(_spyre_devtools_inc "${CMAKE_CURRENT_BINARY_DIR}/spyre_devtools_include")
+  file(MAKE_DIRECTORY "${_spyre_devtools_inc}/executorch")
+  if(NOT EXISTS "${EXECUTORCH_ROOT}/devtools/etdump/etdump_flatcc.h")
+    message(FATAL_ERROR
+      "EXECUTORCH_SPYRE_DEVTOOLS=ON needs the ExecuTorch source tree for the "
+      "etdump headers, but ${EXECUTORCH_ROOT}/devtools/etdump/etdump_flatcc.h "
+      "does not exist. Pass -DEXECUTORCH_ROOT=<ExecuTorch source tree> (the "
+      "same version that produced the install).")
+  endif()
+  file(CREATE_LINK "${EXECUTORCH_ROOT}/devtools"
+       "${_spyre_devtools_inc}/executorch/devtools" SYMBOLIC)
+  message(STATUS "Spyre runners: devtools (ETDump) enabled "
+                 "(etdump headers from ${EXECUTORCH_ROOT}/devtools)")
   list(APPEND _spyre_runner_libs etdump flatccrt)
 endif()
 
@@ -160,6 +179,7 @@ foreach(runner spyre_runner spyre_mlp_runner spyre_coverage_runner)
   target_link_libraries(${runner} PRIVATE ${_spyre_runner_libs})
   if(EXECUTORCH_SPYRE_DEVTOOLS)
     target_compile_definitions(${runner} PRIVATE SPYRE_DEVTOOLS)
+    target_include_directories(${runner} PRIVATE "${_spyre_devtools_inc}")
   endif()
   set_target_properties(${runner} PROPERTIES BUILD_RPATH "${_spyre_rpath}")
   target_link_options(${runner} PRIVATE -Wl,--disable-new-dtags)
@@ -211,6 +231,7 @@ if(SPYRE_BUILD_LLM_RUNNER)
       tokenizers::tokenizers)
   if(EXECUTORCH_SPYRE_DEVTOOLS)
     target_compile_definitions(spyre_llm_runner PRIVATE SPYRE_DEVTOOLS)
+    target_include_directories(spyre_llm_runner PRIVATE "${_spyre_devtools_inc}")
   endif()
   set_target_properties(spyre_llm_runner PROPERTIES BUILD_RPATH "${_spyre_rpath}")
   target_link_options(spyre_llm_runner PRIVATE -Wl,--disable-new-dtags)

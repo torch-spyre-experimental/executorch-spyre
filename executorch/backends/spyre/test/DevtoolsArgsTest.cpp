@@ -85,8 +85,8 @@ TEST(DevtoolsArgs, FlagsMayFollowOrSplitOtherArguments) {
   const auto p = parse({"--pte", "m.pte", "--etdump_path", "e.etdp", "--mode",
                         "runner", "--debug_level", "none"});
   ASSERT_TRUE(p.ok);
-  EXPECT_EQ(p.rest, std::vector<std::string>(
-                        {"--pte", "m.pte", "--mode", "runner"}));
+  EXPECT_EQ(p.rest,
+            std::vector<std::string>({"--pte", "m.pte", "--mode", "runner"}));
   EXPECT_EQ(p.kept, std::vector<std::size_t>({0, 1, 4, 5}));
   EXPECT_EQ(p.opt.debug_level, DebugLevel::kNone);
 }
@@ -109,8 +109,7 @@ TEST(DevtoolsArgs, RejectsMissingValue) {
 
 TEST(DevtoolsArgs, RejectsBadBufferSize) {
   for (const char* bad : {"abc", "-1", "0", "12x", "", "1.5", "+4"}) {
-    const auto p =
-        parse({"--etdump_path", "e", "--debug_buffer_size", bad});
+    const auto p = parse({"--etdump_path", "e", "--debug_buffer_size", bad});
     EXPECT_FALSE(p.ok) << "'" << bad << "'";
     EXPECT_NE(p.err.find("--debug_buffer_size"), std::string::npos) << p.err;
   }

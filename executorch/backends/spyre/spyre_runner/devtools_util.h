@@ -16,8 +16,8 @@
 //
 // Every runner calls parse_devtools_args() first. It strips the devtools flags
 // (see devtools_args.h: --etdump_path, --debug_buffer_size, --debug_level) from
-// argv and leaves the runner's own arguments (e.g. the positional artifacts dir)
-// in place, so existing command lines keep working.
+// argv and leaves the runner's own arguments (e.g. the positional artifacts
+// dir) in place, so existing command lines keep working.
 //
 // The ETDump is written to PATH and, when a debug level other than "none" is
 // set, the debug buffer to PATH + ".debug.bin".
@@ -31,8 +31,6 @@
 
 #include <executorch/runtime/core/event_tracer.h>
 
-#include "devtools_args.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,14 +38,15 @@
 #include <string>
 #include <vector>
 
+#include "devtools_args.h"
+
 #ifdef SPYRE_DEVTOOLS
 #include <executorch/devtools/etdump/etdump_flatcc.h>
 #endif
 
 namespace spyre_runner {
 
-inline executorch::runtime::EventTracerDebugLogLevel to_et_level(
-    DebugLevel l) {
+inline executorch::runtime::EventTracerDebugLogLevel to_et_level(DebugLevel l) {
   using L = executorch::runtime::EventTracerDebugLogLevel;
   switch (l) {
     case DebugLevel::kOutputs:
@@ -107,8 +106,8 @@ class DevtoolsSession {
     auto gen = std::make_unique<executorch::etdump::ETDumpGen>();
     if (opt_.debug_level != DebugLevel::kNone) {
       debug_buffer_.assign(opt_.debug_buffer_size, 0);
-      auto r = gen->set_debug_buffer(
-          {debug_buffer_.data(), debug_buffer_.size()});
+      auto r =
+          gen->set_debug_buffer({debug_buffer_.data(), debug_buffer_.size()});
       if (!r.ok()) {
         std::fprintf(stderr, "ETDump: set_debug_buffer failed: 0x%x\n",
                      static_cast<unsigned>(r.error()));
@@ -157,8 +156,7 @@ class DevtoolsSession {
   }
 
  private:
-  static bool write_file(const std::string& path, const void* data,
-                         size_t n) {
+  static bool write_file(const std::string& path, const void* data, size_t n) {
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (f == nullptr) {
       std::fprintf(stderr, "ETDump: cannot open %s for writing\n",

@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Command-line flags for the Spyre runners' ExecuTorch devtools (ETDump)
-// support. Dependency-free on purpose (no ExecuTorch, torch or Spyre headers) so
-// the host gtest can cover it; devtools_util.h maps the result onto ExecuTorch.
+// support. Dependency-free on purpose (no ExecuTorch, torch or Spyre headers)
+// so the host gtest can cover it; devtools_util.h maps the result onto
+// ExecuTorch.
 //
 //   --etdump_path PATH          write an ETDump to PATH after the run
 //   --debug_buffer_size BYTES   debug buffer size (default 16 MiB)
@@ -99,7 +100,8 @@ inline bool parse_devtools_flags(std::vector<std::string>* args,
     } else if (key == "--debug_buffer_size") {
       // strtoull accepts a leading '-' (wrapping); reject anything that is not
       // plain digits.
-      if (val.empty() || val.find_first_not_of("0123456789") != std::string::npos) {
+      if (val.empty() ||
+          val.find_first_not_of("0123456789") != std::string::npos) {
         *err = "bad --debug_buffer_size '" + val + "'";
         return false;
       }

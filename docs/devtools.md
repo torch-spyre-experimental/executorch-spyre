@@ -49,7 +49,8 @@ of reusing an install of the other kind.
 
 When configuring the runners by hand, `-DEXECUTORCH_SPYRE_DEVTOOLS=ON` fails at
 configure time if the ExecuTorch install lacks `etdump` or was built without the
-event tracer. Without the tracer every hook compiles to a no-op, and the run
+event tracer. It also needs `-DEXECUTORCH_ROOT=<ExecuTorch source tree>`, because
+the ExecuTorch install ships the etdump libraries but not their headers. Without the tracer every hook compiles to a no-op, and the run
 would produce an empty ETDump without any error.
 
 ## 3. Run and write an ETDump
@@ -82,6 +83,18 @@ Notes:
   Module without a tracer.
 - Using these flags with a runner built without devtools exits with status 2
   and a message saying so.
+
+What a run shows today (MLP with a CPU `aten::sin` between two delegates, on a
+Spyre pod, in allowlist mode):
+
+```
+-- block 'Execute': 5 events
+   DELEGATE_CALL        backend=SpyreBackend  ops=[permute_copy, addmm, ...]
+   native_call_sin.out                        ops=[aten.sin.default]
+   OPERATOR_CALL                              ops=[aten.sin.default]
+   DELEGATE_CALL        backend=SpyreBackend  ops=[aten.relu.default]
+   Method::execute
+```
 
 ## 4. Inspect
 
