@@ -168,4 +168,5 @@ available to others. Pod storage is ephemeral (`emptyDir`); it is wiped on delet
 - [setup.md](setup.md) — building `spyre_llm_runner`.
 - [operator-guide.md](operator-guide.md) — numerical tolerance and the op support
   boundary.
+- [devtools.md](devtools.md) — ETRecord / ETDump / Inspector profiling and debugging.
 - [version-matrix.md](version-matrix.md) — pinned versions and upgrade pitfalls.

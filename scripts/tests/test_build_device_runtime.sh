@@ -541,6 +541,122 @@ echo; echo "--- T10: derivation of the Spyre stack fails -> exit 5 + message ---
 }
 
 # ---------------------------------------------------------------------------
+# T11-T13 — SPYRE_DEVTOOLS
+# ---------------------------------------------------------------------------
+# make_logging_cmake_stub: like make_runner_cmake_stub, but appends every
+# invocation to $CMAKE_LOG and, on install, also writes the devtools libs when
+# INSTALL_DEVTOOLS_LIBS=1.
+make_logging_cmake_stub() {
+  local d=$1
+  cat > "$d/cmake" <<'CMEOF'
+#!/usr/bin/env bash
+echo "$*" >> "$CMAKE_LOG"
+if echo "$*" | grep -q -- "--target install"; then
+  mkdir -p "$ET_INSTALL/lib/cmake/ExecuTorch"
+  touch "$ET_INSTALL/lib/cmake/ExecuTorch/executorch-config.cmake"
+  for lib in libexecutorch_core.a libportable_ops_lib.a libportable_kernels.a \
+             libextension_module_static.a libextension_tensor.a libextension_data_loader.a; do
+    touch "$ET_INSTALL/lib/$lib"
+  done
+  if [ "${INSTALL_DEVTOOLS_LIBS:-0}" = 1 ]; then
+    touch "$ET_INSTALL/lib/libetdump.a" "$ET_INSTALL/lib/libflatccrt.a"
+  fi
+fi
+if echo "$*" | grep -q -- "--build" && ! echo "$*" | grep -q -- "--target install"; then
+  mkdir -p "$RUN_BUILD"
+  printf '#!/bin/sh\nexit 0\n' > "$RUN_BUILD/spyre_coverage_runner"
+  chmod +x "$RUN_BUILD/spyre_coverage_runner"
+fi
+exit 0
+CMEOF
+  chmod +x "$d/cmake"
+}
+
+# run_devtools_case <tag> <SPYRE_DEVTOOLS> <INSTALL_DEVTOOLS_LIBS> [extra env...]
+# Sets DT_OUT, DT_RC, DT_LOG, DT_INSTALL.
+run_devtools_case() {
+  local tag=$1 mode=$2 libs=$3; shift 3
+  local d
+  d=$(make_stub_dir "$tag")
+  make_common_stubs "$d"
+  make_python_stub "$d" "2.14.1"
+  make_logging_cmake_stub "$d"
+  DT_INSTALL="${DT_INSTALL_OVERRIDE:-$TMPROOT/$tag-et-install}"
+  DT_LOG="$TMPROOT/$tag-cmake.log"
+  local src="$TMPROOT/$tag-et-src"
+  mkdir -p "$src"; touch "$src/CMakeLists.txt"
+  : > "$DT_LOG"
+  DT_OUT=$(env PATH="$d:$PATH" HOME_DIR="$TMPROOT/home" XDG_CACHE_HOME="$TMPROOT/cache" "${SPYRE_VARS[@]}" \
+             VENV="$d/.." ET_INSTALL="$DT_INSTALL" ET_SRC="$src" \
+             RUN_BUILD="$TMPROOT/$tag-run-build" CMAKE_LOG="$DT_LOG" \
+             SPYRE_DEVTOOLS="$mode" INSTALL_DEVTOOLS_LIBS="$libs" "$@" \
+             bash "$SUT" 2>&1) && DT_RC=0 || DT_RC=$?
+}
+
+echo; echo "--- T11: SPYRE_DEVTOOLS default/0 -> no devtools flags ---"
+{
+  run_devtools_case t11 0 0
+  if [ "$DT_RC" = 0 ] && ! grep -q "EXECUTORCH_BUILD_DEVTOOLS\|EXECUTORCH_ENABLE_EVENT_TRACER" "$DT_LOG" \
+     && grep -q "EXECUTORCH_SPYRE_DEVTOOLS=OFF" "$DT_LOG" \
+     && [ "$(cat "$DT_INSTALL/.spyre_devtools")" = 0 ]; then
+    pass "T11: SPYRE_DEVTOOLS=0 -> ET built without devtools, runner OFF"
+  else
+    fail "T11: SPYRE_DEVTOOLS=0" "rc=$DT_RC; cmake log: $(cat "$DT_LOG"); output: $DT_OUT"
+  fi
+}
+
+echo; echo "--- T12: SPYRE_DEVTOOLS=1 -> devtools flags + etdump libs checked ---"
+{
+  run_devtools_case t12 1 1
+  if [ "$DT_RC" = 0 ] \
+     && grep -q "EXECUTORCH_BUILD_DEVTOOLS=ON" "$DT_LOG" \
+     && grep -q "EXECUTORCH_ENABLE_EVENT_TRACER=ON" "$DT_LOG" \
+     && grep -q "EXECUTORCH_ENABLE_BUNDLE_IO=ON" "$DT_LOG" \
+     && grep -q "EXECUTORCH_SPYRE_DEVTOOLS=ON" "$DT_LOG" \
+     && echo "$DT_OUT" | grep -q "OK  libetdump.a" \
+     && echo "$DT_OUT" | grep -q "SPYRE_DEVTOOLS=1)" \
+     && [ "$(cat "$DT_INSTALL/.spyre_devtools")" = 1 ]; then
+    pass "T12: SPYRE_DEVTOOLS=1 -> devtools ET + runner, libs checked"
+  else
+    fail "T12: SPYRE_DEVTOOLS=1" "rc=$DT_RC; cmake log: $(cat "$DT_LOG"); output: $DT_OUT"
+  fi
+
+  # Same mode again: the install is reused.
+  DT_INSTALL_OVERRIDE="$DT_INSTALL" run_devtools_case t12b 1 1
+  if [ "$DT_RC" = 0 ] && echo "$DT_OUT" | grep -q "skipping stages \[3\]\[4\]"; then
+    pass "T12b: same SPYRE_DEVTOOLS -> existing install reused"
+  else
+    fail "T12b: reuse" "rc=$DT_RC; output: $DT_OUT"
+  fi
+
+  # Mode flip 1 -> 0: the devtools install must NOT be reused.
+  DT_INSTALL_OVERRIDE="$DT_INSTALL" run_devtools_case t12c 0 0
+  if [ "$DT_RC" = 0 ] && echo "$DT_OUT" | grep -q "rebuilding for SPYRE_DEVTOOLS=0" \
+     && grep -q -- "--target install" "$DT_LOG"; then
+    pass "T12c: SPYRE_DEVTOOLS change -> ExecuTorch rebuilt"
+  else
+    fail "T12c: mode change" "rc=$DT_RC; output: $DT_OUT"
+  fi
+  unset DT_INSTALL_OVERRIDE
+}
+
+echo; echo "--- T13: SPYRE_DEVTOOLS=1 but no etdump in install / bad value ---"
+{
+  run_devtools_case t13 1 0
+  if [ "$DT_RC" = 3 ] && echo "$DT_OUT" | grep -q "MISSING libetdump.a (SPYRE_DEVTOOLS=1)"; then
+    pass "T13: SPYRE_DEVTOOLS=1 without libetdump.a -> exit 3"
+  else
+    fail "T13: missing etdump" "rc=$DT_RC; output: $DT_OUT"
+  fi
+  run_devtools_case t13b yes 0
+  if [ "$DT_RC" = 2 ] && echo "$DT_OUT" | grep -q "SPYRE_DEVTOOLS must be 0 or 1"; then
+    pass "T13b: SPYRE_DEVTOOLS=yes -> exit 2"
+  else
+    fail "T13b: bad value" "rc=$DT_RC; output: $DT_OUT"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 echo

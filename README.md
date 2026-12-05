@@ -55,6 +55,7 @@ partitioning contract (`fallbacklist` default, `allowlist` for host-only work).
 - [`docs/end-to-end-jupyter-demo-plan.md`](docs/end-to-end-jupyter-demo-plan.md) — plan for a single-notebook `.pte` export and Spyre execution demo
 - [`docs/operator-guide.md`](docs/operator-guide.md) — adding and validating operators
 - [`docs/debugging-guide.md`](docs/debugging-guide.md) — MOCK vs PF, mixed-dtype, scramble, CPython dep
+- [`docs/devtools.md`](docs/devtools.md) — ETRecord / ETDump / Inspector: export, devtools build, runner flags
 - [`docs/version-matrix.md`](docs/version-matrix.md) — version compatibility table
 - [`docs/spyre2-early-access.md`](docs/spyre2-early-access.md) — spyre2 capabilities, limitations, roadmap
 - [`docs/pre-scheduling-passes.md`](docs/pre-scheduling-passes.md) — adding ExecuTorch passes to torch-spyre's pre-scheduling pipeline

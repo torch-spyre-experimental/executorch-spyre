@@ -20,7 +20,11 @@
 // SpyreBackend), and compares the output against a CPU fp16 reference produced
 // AOT-side by the harness.
 //
-//   ./spyre_coverage_runner <artifacts-dir>   (default "artifacts")
+//   ./spyre_coverage_runner [devtools flags] <artifacts-dir>   (default
+//   "artifacts")
+//
+// Devtools flags (--etdump_path, --debug_buffer_size, --debug_level) need a
+// -DEXECUTORCH_SPYRE_DEVTOOLS=ON build; see devtools_util.h.
 //
 // The artifacts dir must contain a manifest.txt written by run_coverage's
 // _gate_device. Line grammar (whitespace-separated, one record per line, '#'
@@ -80,6 +84,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "devtools_util.h"
 
 using executorch::aten::ScalarType;
 using executorch::aten::Tensor;
@@ -451,6 +457,8 @@ void run_perf(const std::string& dir, const std::string& pte, const Case& c,
 }  // namespace
 
 int main(int argc, char** argv) {
+  spyre_runner::DevtoolsSession devtools(
+      spyre_runner::parse_devtools_args(&argc, argv));
   const std::string dir = (argc > 1) ? argv[1] : "artifacts";
   const std::string manifest_path = dir + "/manifest.txt";
 
@@ -516,7 +524,10 @@ int main(int argc, char** argv) {
 
   // One Module (one init -> one SpyreHandle, possibly multi-bucket) forwarded
   // once per case, so a bucketed .pte is exercised across every input shape.
-  Module module(dir + "/" + pte);
+  // The ETDump records this verification pass (one run block per case); the
+  // optional perf loop below uses its own Module and is not traced.
+  Module module(dir + "/" + pte, Module::LoadMode::File,
+                devtools.make_tracer());
   const bool multi = cases.size() > 1;
   bool all_ran = true, all_matched = true;
   for (const auto& c : cases) {
@@ -527,6 +538,10 @@ int main(int argc, char** argv) {
     run_case(module, dir, c, suffix, &ran, &matched);
     all_ran = all_ran && ran;
     all_matched = all_matched && matched;
+  }
+
+  if (!devtools.write()) {
+    return 1;
   }
 
   if (multi) {

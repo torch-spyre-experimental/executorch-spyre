@@ -354,4 +354,14 @@ if(EXECUTORCH_BUILD_SPYRE_TESTS)
                                      ${NLOHMANN_JSON_INCLUDE_DIR})
   target_link_libraries(spyre_layout_test PRIVATE GTest::gtest_main)
   gtest_discover_tests(spyre_layout_test)
+
+  # spyre_runner/devtools_args.h (the runners' --etdump_path / --debug_level
+  # parser) is dependency-free too.
+  add_executable(spyre_devtools_args_test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/test/DevtoolsArgsTest.cpp)
+  target_compile_features(spyre_devtools_args_test PRIVATE cxx_std_20)
+  target_include_directories(spyre_devtools_args_test
+                             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(spyre_devtools_args_test PRIVATE GTest::gtest_main)
+  gtest_discover_tests(spyre_devtools_args_test)
 endif()

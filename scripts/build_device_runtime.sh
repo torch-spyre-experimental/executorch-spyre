@@ -38,6 +38,13 @@
 #   TORCH_SPYRE_CSRC and SPYRE_{RUNTIME,DEEPTOOLS,SENLIB,COMMS}_DIR are all set in the
 #   environment they are used as given (nothing is derived); a partial set fails.
 #
+#   DEVTOOLS (env): SPYRE_DEVTOOLS=1 builds ExecuTorch with
+#   EXECUTORCH_BUILD_DEVTOOLS / EXECUTORCH_ENABLE_EVENT_TRACER /
+#   EXECUTORCH_ENABLE_BUNDLE_IO and the runner with EXECUTORCH_SPYRE_DEVTOOLS=ON
+#   (--etdump_path etc.; docs/devtools.md). Default 0 builds exactly as before.
+#   The ET install records which mode built it (.spyre_devtools), and a mode
+#   change forces a rebuild instead of reusing an install of the other kind.
+#
 #   PATH OVERRIDES (env): REPO, ET_SRC, ET_INSTALL, RUN_BUILD, VENV, HOME_DIR,
 #   XDG_CACHE_HOME. Defaults are the /work dev-pod layout. Override to retarget
 #   to a different layout, e.g.:
@@ -73,6 +80,19 @@ ET_BUILD=$ET_SRC/cmake-out
 ET_INSTALL=${ET_INSTALL:-${HOME:-/tmp/work}/et-install} # ExecuTorch CMake CONFIG + static libs land here
 RUN_BUILD=${RUN_BUILD:-${HOME:-/tmp/work}/build-spyre}    # spyre_runner build dir
 ET_TAG=v1.5.1
+SPYRE_DEVTOOLS=${SPYRE_DEVTOOLS:-0}
+case "$SPYRE_DEVTOOLS" in
+  0|1) ;;
+  *) echo "FATAL: SPYRE_DEVTOOLS must be 0 or 1 (got '$SPYRE_DEVTOOLS')" >&2; exit 2 ;;
+esac
+ET_DEVTOOLS_ARGS=()
+RUNNER_DEVTOOLS_ARGS=(-DEXECUTORCH_SPYRE_DEVTOOLS=OFF)
+if [ "$SPYRE_DEVTOOLS" = 1 ]; then
+  ET_DEVTOOLS_ARGS=(-DEXECUTORCH_BUILD_DEVTOOLS=ON
+                    -DEXECUTORCH_ENABLE_EVENT_TRACER=ON
+                    -DEXECUTORCH_ENABLE_BUNDLE_IO=ON)
+  RUNNER_DEVTOOLS_ARGS=(-DEXECUTORCH_SPYRE_DEVTOOLS=ON)
+fi
 
 export HOME=${HOME_DIR:-/work}                 # HOME_DIR override (bare HOME is easily inherited)
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
@@ -104,9 +124,17 @@ fi
 echo "=== [3] configure ExecuTorch (PORTABLE OPS ON) ==="
 # Idempotent: skip the (long) ET build if a complete install is already present.
 ET_CFG=$(find "$ET_INSTALL" -name executorch-config.cmake 2>/dev/null | head -1 || true)
+ET_MODE_FILE="$ET_INSTALL/.spyre_devtools"
 if [ -n "$ET_CFG" ] && [ -f "$ET_INSTALL/lib64/libportable_ops_lib.a" -o -f "$ET_INSTALL/lib/libportable_ops_lib.a" ]; then
-  echo "  ExecuTorch already installed ($ET_CFG) — skipping stages [3][4]"
-  SKIP_ET=1
+  # An install without the marker predates SPYRE_DEVTOOLS and was built with
+  # devtools off.
+  ET_MODE=$(cat "$ET_MODE_FILE" 2>/dev/null || echo 0)
+  if [ "$ET_MODE" = "$SPYRE_DEVTOOLS" ]; then
+    echo "  ExecuTorch already installed ($ET_CFG, SPYRE_DEVTOOLS=$ET_MODE) — skipping stages [3][4]"
+    SKIP_ET=1
+  else
+    echo "  ExecuTorch install was built with SPYRE_DEVTOOLS=$ET_MODE; rebuilding for SPYRE_DEVTOOLS=$SPYRE_DEVTOOLS"
+  fi
 fi
 if [ -z "${SKIP_ET:-}" ]; then
 rm -rf "${ET_BUILD:?}" "${ET_INSTALL:?}"
@@ -124,10 +152,12 @@ rm -rf "${ET_BUILD:?}" "${ET_INSTALL:?}"
   -DEXECUTORCH_BUILD_EXTENSION_NAMED_DATA_MAP=ON \
   -DEXECUTORCH_BUILD_EXTENSION_FLAT_TENSOR=ON \
   -DEXECUTORCH_ENABLE_LOGGING=ON \
-  -DEXECUTORCH_ENABLE_PROGRAM_VERIFICATION=ON
+  -DEXECUTORCH_ENABLE_PROGRAM_VERIFICATION=ON \
+  ${ET_DEVTOOLS_ARGS[@]+"${ET_DEVTOOLS_ARGS[@]}"}
 
 echo "=== [4] build + install ExecuTorch ==="
 "$CMAKE" --build "$ET_BUILD" -j"$(nproc)" --target install
+echo "$SPYRE_DEVTOOLS" > "$ET_MODE_FILE"
 fi  # end SKIP_ET guard
 
 echo "=== [5] sanity: the libs the runner links must exist ==="
@@ -136,6 +166,12 @@ for lib in libexecutorch_core.a libportable_ops_lib.a libportable_kernels.a \
   found=$(find "$ET_INSTALL" -name "$lib" | head -1)
   [ -n "$found" ] && echo "  OK  $lib -> $found" || { echo "  MISSING $lib"; exit 3; }
 done
+if [ "$SPYRE_DEVTOOLS" = 1 ]; then
+  for lib in libetdump.a libflatccrt.a; do
+    found=$(find "$ET_INSTALL" -name "$lib" | head -1)
+    [ -n "$found" ] && echo "  OK  $lib -> $found" || { echo "  MISSING $lib (SPYRE_DEVTOOLS=1)"; exit 3; }
+  done
+fi
 # ET v1.2.0 installs to lib64/ on this image -> discover the config dir, don't assume lib/.
 ET_CFG=$(find "$ET_INSTALL" -name executorch-config.cmake 2>/dev/null | head -1)
 [ -n "$ET_CFG" ] && echo "  OK  executorch-config.cmake -> $ET_CFG" \
@@ -162,6 +198,7 @@ rm -rf "${RUN_BUILD:?}"                # never reuse a build dir: a stale CMakeC
   -Dexecutorch_DIR="$ET_CMAKE_DIR" \
   -DEXECUTORCH_ROOT="$ET_SRC" \
   -DSPYRE_RUNNER_WITH_PORTABLE_OPS=ON \
+  "${RUNNER_DEVTOOLS_ARGS[@]}" \
   "${SPYRE_CMAKE_ARGS[@]}"
 "$CMAKE" --build "$RUN_BUILD" -j"$(nproc)"
 
@@ -179,5 +216,5 @@ else
   echo "  WARN aten::sin.out string not found via 'strings' (op registry is runtime; not necessarily fatal)"
 fi
 
-echo "DEVICE RUNTIME READY: $BIN"
+echo "DEVICE RUNTIME READY: $BIN (SPYRE_DEVTOOLS=$SPYRE_DEVTOOLS)"
 echo "RC=0"

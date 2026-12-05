@@ -516,5 +516,6 @@ provide it.
   upgrade pitfalls.
 - [operator-guide.md](operator-guide.md) — adding and validating new operators.
 - [debugging-guide.md](debugging-guide.md) — common failure modes and fixes.
+- [devtools.md](devtools.md) — building the runners with ETDump support (`SPYRE_DEVTOOLS=1`).
 - [spyre2-early-access.md](spyre2-early-access.md) — Triton/KTIR codegen path (early
   access).

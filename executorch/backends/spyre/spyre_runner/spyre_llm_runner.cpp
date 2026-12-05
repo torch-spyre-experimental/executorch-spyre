@@ -29,6 +29,10 @@
 //   --stub-tokenizer)
 //                  (--prompt <text> | --prompt-ids a,b,c)  [--max-new N]
 //                  [--mode components|runner|factory] [--dump-dir DIR]
+//                  [--etdump_path PATH] [--debug_buffer_size N]
+//                  [--debug_level none|outputs|intermediates]
+//   The devtools flags need a -DEXECUTORCH_SPYRE_DEVTOOLS=ON build and are not
+//   supported with --mode factory.
 
 #include <executorch/extension/llm/runner/io_manager/io_manager.h>
 #include <executorch/extension/llm/runner/llm_runner_helper.h>
@@ -53,6 +57,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "devtools_util.h"
 
 using executorch::extension::Module;
 using executorch::extension::TensorPtr;
@@ -226,6 +232,8 @@ void dump_trace(const std::vector<StepRecord>& tr) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  spyre_runner::DevtoolsSession devtools(
+      spyre_runner::parse_devtools_args(&argc, argv));
   std::string pte, tok_path, prompt, prompt_ids_s, mode = "components",
                                                    dump_dir;
   bool stub = false;
@@ -291,6 +299,13 @@ int main(int argc, char** argv) {
   // ---- stock factory path (no tracing; proves create_text_llm_runner works)
   // ----
   if (mode == "factory") {
+    if (devtools.enabled()) {
+      std::fprintf(stderr,
+                   "ERROR: --etdump_path is not supported with --mode factory "
+                   "(the stock factory builds its own untraced Module); use "
+                   "--mode runner or components\n");
+      return 2;
+    }
     auto runner = executorch::extension::llm::create_text_llm_runner(
         pte, std::move(tokenizer), std::nullopt, /*temperature=*/0.0f);
     if (!runner) {
@@ -312,8 +327,8 @@ int main(int argc, char** argv) {
 
   // ---- manual assembly: identical to create_text_llm_runner, plus tracing
   // ----
-  auto module =
-      std::make_unique<Module>(pte, Module::LoadMode::MmapUseMlockIgnoreErrors);
+  auto module = std::make_unique<Module>(
+      pte, Module::LoadMode::MmapUseMlockIgnoreErrors, devtools.make_tracer());
 
   // Task 1/2: raw constant methods + get_llm_metadata().
   auto names = module->method_names();
@@ -476,6 +491,7 @@ int main(int argc, char** argv) {
       if (err != Error::Ok) break;
     }
     std::printf("\nRUNNER_RESULT error=0x%x\n", (unsigned)err);
+    if (!devtools.write()) return 4;
     dump_trace(decoder_raw->trace);
     std::printf("GENERATED_TEXT:[%s]\n", text.c_str());
     return err == Error::Ok ? 0 : 4;
@@ -483,6 +499,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "unknown --mode %s\n", mode.c_str());
     return 2;
   }
+  if (!devtools.write()) return 4;
   dump_trace(decoder_raw->trace);
   std::printf("GENERATED_TEXT:[%s]\n", text.c_str());
   return 0;

@@ -21,7 +21,10 @@
 // on device. Inputs/reference are the raw fp16 files written by
 // export_matmul.py.
 //
-//   ./spyre_runner <artifacts-dir>
+//   ./spyre_runner [devtools flags] <artifacts-dir>
+//
+// Devtools flags (--etdump_path, --debug_buffer_size, --debug_level) need a
+// -DEXECUTORCH_SPYRE_DEVTOOLS=ON build; see devtools_util.h.
 //
 // Requires FLEX_DEVICE=PF at runtime (unset -> MOCK stub -> garbage compute).
 
@@ -37,6 +40,8 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include "devtools_util.h"
 
 using executorch::aten::ScalarType;
 using executorch::aten::Tensor;
@@ -68,6 +73,8 @@ float half_to_float(uint16_t bits) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  spyre_runner::DevtoolsSession devtools(
+      spyre_runner::parse_devtools_args(&argc, argv));
   const std::string dir = (argc > 1) ? argv[1] : "artifacts";
   // Phase 2 shapes are fixed by export_matmul.py defaults (64x64 @ 64x64).
   // Kept explicit here to avoid a JSON dependency in the harness.
@@ -80,8 +87,13 @@ int main(int argc, char** argv) {
   TensorPtr ta = from_blob(a.data(), {M, K}, ScalarType::Half);
   TensorPtr tb = from_blob(b.data(), {K, N}, ScalarType::Half);
 
-  Module module(dir + "/spyre_matmul.pte");
+  Module module(dir + "/spyre_matmul.pte", Module::LoadMode::File,
+                devtools.make_tracer());
   const auto result = module.forward({EValue(*ta), EValue(*tb)});
+  // Write the ETDump even if forward() or the compare below fails.
+  if (!devtools.write()) {
+    return 1;
+  }
   if (result.error() != Error::Ok) {
     fprintf(stderr, "forward() failed: 0x%x\n",
             static_cast<unsigned>(result.error()));
