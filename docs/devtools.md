@@ -49,9 +49,12 @@ of reusing an install of the other kind.
 
 When configuring the runners by hand, `-DEXECUTORCH_SPYRE_DEVTOOLS=ON` fails at
 configure time if the ExecuTorch install lacks `etdump` or was built without the
-event tracer. It also needs `-DEXECUTORCH_ROOT=<ExecuTorch source tree>`, because
-the ExecuTorch install ships the etdump libraries but not their headers. Without the tracer every hook compiles to a no-op, and the run
+event tracer. Without the tracer every hook compiles to a no-op, and the run
 would produce an empty ETDump without any error.
+
+A hand configure also needs `-DEXECUTORCH_ROOT=<ExecuTorch source tree>` (the
+build script passes it): the ExecuTorch install ships the etdump libraries but
+not their headers.
 
 ## 3. Run and write an ETDump
 
