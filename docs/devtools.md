@@ -21,7 +21,7 @@ Status (tracked in issue #2):
 | Per-kernel events (`k0`, `b1/k0`, ...) | Available with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` (see below) |
 | Delegate outputs in the debug buffer (`--debug_level outputs`) and the numeric gap | Available |
 | Per-kernel intermediates in the debug buffer | Not yet (planned) |
-| Device-side kernel timestamps | Not yet (open decision) |
+| Device-side kernel timestamps | Not yet (device timestamps are calibrated; implementation proposed, see [devtools-device-timestamps.md](devtools-device-timestamps.md)) |
 
 ## 1. Export with an ETRecord
 
