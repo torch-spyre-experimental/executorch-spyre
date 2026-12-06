@@ -111,7 +111,7 @@ else
 fi
 
 # ---- M3: phase rows, kernel rows, buckets --------------------------------------
-CHK="$PY scripts/devtools/check_kernel_events.py"
+CHK=(scripts/devtools/check_kernel_events.py)   # run as: "$PY" "${CHK[@]}" ...
 RES=$(inspect_py "$D" <<'PY'
 import sys
 from executorch.backends.spyre.devtools import PHASE_IDS, inspect_run
@@ -126,10 +126,10 @@ PY
 )
 if echo "$RES" | grep -q "missing=\[\] unattributed=\[\]"; then check M3.phases PASS; else check M3.phases FAIL "$RES"; fi
 
-"$CHK" --no-kernel-rows "$D/spyre_mixed_unsupported.pte" "$D/m.etdp" "$D/m.etrecord" > "$D/chk_default.log" 2>&1 \
+"$PY" "${CHK[@]}" --no-kernel-rows "$D/spyre_mixed_unsupported.pte" "$D/m.etdp" "$D/m.etrecord" > "$D/chk_default.log" 2>&1 \
   && check M3.default_no_kernel_rows PASS || check M3.default_no_kernel_rows FAIL "$(tail -3 "$D/chk_default.log" | tr '\n' ' ')"
 EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1 "$R" --etdump_path "$D/sync.etdp" "$D" > "$D/sync.log" 2>&1
-"$CHK" "$D/spyre_mixed_unsupported.pte" "$D/sync.etdp" "$D/m.etrecord" > "$D/chk_sync.log" 2>&1 \
+"$PY" "${CHK[@]}" "$D/spyre_mixed_unsupported.pte" "$D/sync.etdp" "$D/m.etrecord" > "$D/chk_sync.log" 2>&1 \
   && check M3.sync_each_kernel PASS || check M3.sync_each_kernel FAIL "$(tail -3 "$D/chk_sync.log" | tr '\n' ' ')"
 
 D=$OUT/bucketed; mkdir -p "$D"
@@ -157,7 +157,7 @@ for b in (1, 4):
 open(f"{d}/manifest.txt", "w").write("\n".join(lines) + "\n")
 PY
 EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1 "$R" --etdump_path "$D/sync.etdp" "$D" > "$D/sync.log" 2>&1
-"$CHK" "$D/spyre_mlp.pte" "$D/sync.etdp" "$D/m.etrecord" > "$D/chk_sync.log" 2>&1
+"$PY" "${CHK[@]}" "$D/spyre_mlp.pte" "$D/sync.etdp" "$D/m.etrecord" > "$D/chk_sync.log" 2>&1
 if grep -q "^PASS" "$D/chk_sync.log" && grep -q "buckets used=\[0, 1\]" "$D/chk_sync.log" \
    && grep -aq "^MATCH: pass" "$D/sync.log"; then
   check M3.buckets PASS "$(grep -a 'buckets used' "$D/chk_sync.log" | head -1 | sed 's/^ *//')"
