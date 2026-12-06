@@ -1,0 +1,86 @@
+# Device-side kernel timestamps: decision (devtools M6, #14)
+
+**Status:** proposed decision: **option 1 is viable; open an implementation issue, gated on
+two checks that are still open.** Pod probe run on 2026-12-07. Part of epic #2.
+
+## Problem
+
+Per-kernel time in the ETDump exists only with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1`.
+That syncs after each kernel, which serializes submission, so the numbers are relative
+hotspots and not production timings (see [devtools.md](devtools.md)). The question is
+whether to get real device-side start/end per kernel without serializing.
+
+## What the torch-spyre source shows
+
+Read from `third_party/torch-spyre` (`4283b158`), `torch_spyre/csrc/profiler/`.
+
+- AIUPTI is compiled into torch-spyre's `_C.so` (`USE_SPYRE_PROFILER`, default on). There is
+  no separate wheel.
+- A kernel (`AIUPTI_ACTIVITY_KIND_CMPT`) record has `start`, `end`, `correlation_id`, raw
+  `cycles_ts1..5`, and a `timestamps_estimated` flag. The profiler labels the result
+  `calibrated`, or `estimated (host completion, 1 ns/tick)`.
+- Activities are enabled through `AiuptiActivityApi::enableAiuptiActivities`, which takes a
+  set of `libkineto::ActivityType`. There is no standalone "turn on kernel timestamps" call
+  in this layer; the supported route is a Kineto/`torch.profiler` session.
+- IR-instrumentation profiling and scratchpad utilization are listed as *Planned* in
+  torch-spyre's profiling toolkit matrix (RFC 0601).
+
+## Pod probe result
+
+[`scripts/devtools/probe_aiupti_timestamps.py`](../scripts/devtools/probe_aiupti_timestamps.py)
+ran 8 fp16 2048×2048 matmuls on the device under `torch.profiler` (CPU + PrivateUse1).
+Image `icr.io/ai_sw_accel/2.0/torch-spyre:amd64`, torch 2.14.1, `FLEX_DEVICE=PF`.
+
+| Question | Result |
+|---|---|
+| `timestamp_source` on kernel events | **`calibrated` on 8 of 8** (none `estimated`) |
+| Raw `cycles_ts1..5` | Present and monotonic within each kernel |
+| Kernel duration | 382–388 µs, stable across 8 runs |
+| Kernel start vs correlated host launch event | +3.4 to +17.3 µs (never negative) |
+| Kernel clock vs host clock | Trace `ts` + `baseTimeNanoseconds` falls inside the host `CLOCK_REALTIME` window read around the profiled region (first and last kernel both inside the 68 ms window) |
+
+So the device timestamps are real, not host-completion estimates, and the profiler already
+places them on `CLOCK_REALTIME`. ExecuTorch's default PAL ticks come from `steady_clock`
+(`runtime/platform/default/posix.cpp`), which is a different clock. Converting needs one
+`CLOCK_REALTIME − CLOCK_MONOTONIC` offset per run (1794986339125713 µs on this pod, identical
+before and after the 68 ms profiled region); drift over a longer run was not measured.
+
+## Options
+
+| | Option 1: read AIUPTI directly in the delegate | Option 2: correlate with a torch-spyre Kineto trace | Option 3: defer |
+|---|---|---|---|
+| Needs | Link `libaiupti` into the runner, register buffer callbacks, enable CMPT, flush after the run | Run under a `torch.profiler` session, join to ETDump by kernel name | Nothing |
+| Non-serializing | Yes (timestamps are calibrated) | Yes | No (stays sync-each-kernel) |
+| Fits the C++ runners | Yes | No. The session lives in Python; the C++ runners have none | n/a |
+| Main risks | Link conflict with the pod image's `libaiupti`; ABI drift (torch-spyre skips `test_basic_profile` because `libaiupti` grew a struct by 40 bytes, libaiupti #114); clock conversion to ExecuTorch ticks | Name join is fragile (kernel names carry an encoded provenance key under a 128-byte AIUPTI limit, `profiler_event.py`; our `k{k}` ids are not in them); no ETDump integration | Hotspot numbers stay perturbed |
+| Overlap | Duplicates what RFC 0601 will provide in-tree | Reuses `aiu-trace-analyzer` | None |
+
+## Decision
+
+**Option 1, as a follow-up implementation issue, after two checks.** The deciding fact for
+deferring was whether timestamps are calibrated; they are, so the benefit over
+`SYNC_EACH_KERNEL` is real: non-serialized per-kernel times.
+
+Not option 2: it cannot work from the C++ runners and has no ETDump path.
+
+Still open before implementation starts (the issue should list them as its first tasks):
+
+1. **Enable collection without `torch.profiler`.** The source only shows enabling through
+   Kineto activity types. The embedded-Python delegate may need to start a profiler session
+   itself, or call `aiuptiActivityEnable` directly. Neither was tried.
+2. **`libaiupti` link conflict.** Taken from the issue and not reproduced. The probe ran
+   Python-side, where torch-spyre's own `_C.so` already links it.
+3. **RFC 0601 overlap.** If in-tree kernel instrumentation lands first, reuse it.
+
+Interim guidance for users who need real kernel timings now: run the model from Python under
+`torch.profiler` (CPU + PrivateUse1) and read the kernel rows in the trace. That path is
+separate from the ETDump and is not correlated to it.
+
+## What the probe does not show
+
+- Only eager matmuls were profiled, not a delegate launched by `spyre_runner`. The delegate
+  launches through the same `_C.so`, but that was not run.
+- One pod, one run, one kernel shape. Multi-kernel ordering and timer wrap-around are not
+  covered (torch-spyre's `test_kernel_timestamp_after_cpu_dispatch` targets the latter).
+- The `CLOCK_REALTIME` alignment is a containment check inside a 68 ms window, not a
+  microsecond-level calibration.
