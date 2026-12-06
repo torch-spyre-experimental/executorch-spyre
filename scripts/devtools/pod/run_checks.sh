@@ -185,6 +185,39 @@ else
   check M4.numeric_gap FAIL "gap=$GAP runner max_abs_err=${RUNNER_ERR:-?}"
 fi
 
+# ---- #11: intermediate_output_tap partitioning (reported, not gated) -----------
+for mode in allowlist fallbacklist; do
+  "$PY" scripts/devtools/eval/tap_partition.py --mode "$mode" > "$OUT/tap_$mode.log" 2>&1 \
+    && check eval.tap_partition.$mode PASS "$(grep -c 'delegates=' "$OUT/tap_$mode.log") rows, see $OUT/tap_$mode.log" \
+    || check eval.tap_partition.$mode FAIL "$(tail -2 "$OUT/tap_$mode.log" | tr '\n' ' ')"
+done
+
+# ---- #11: BundledProgram verdicts vs the manifest gate -------------------------
+# Same cases and files as the manifest; the bundled verdicts never change the
+# runner's exit code. PASS when the bundled gate-tolerance verdict agrees with
+# the manifest MATCH verdict on every model.
+for m in linear mixed bucketed; do
+  D=$OUT/$m
+  [ -f "$D/manifest.txt" ] || continue
+  "$PY" scripts/devtools/eval/bundle_cases.py "$D" > "$D/bundle.log" 2>&1
+  "$R" --bundled "$D" > "$D/bundled_run.log" 2>&1
+  MAN=$(grep -a "^MATCH: " "$D/bundled_run.log" | tail -1 | awk '{print $2}')
+  BUN=$(grep -a "^BUNDLED: " "$D/bundled_run.log" | tail -1)
+  GATE=$(echo "$BUN" | grep -o "gate=[a-z]*" | cut -d= -f2)
+  if [ -n "$MAN" ] && [ "$MAN" = "$GATE" ]; then
+    check eval.bundled.$m PASS "manifest=$MAN $BUN"
+  elif [ "$m" = bucketed ] && [ "$MAN" = pass ] \
+       && grep -aq "^BUNDLED\[$(( $(grep -c '^case ' "$D/manifest.txt") - 1 ))\]: gate=pass" "$D/bundled_run.log"; then
+    # Known: verify_method_outputs compares the full planned (largest-bucket)
+    # output, so only the largest bucket (the last case) can pass; smaller
+    # buckets fill only its front (see bundled_util.h). PASS when the largest
+    # bucket agrees with the manifest.
+    check eval.bundled.$m PASS "known limitation: only the largest bucket is comparable; manifest=$MAN $BUN"
+  else
+    check eval.bundled.$m FAIL "manifest=${MAN:-?} ${BUN:-no BUNDLED line, see $D/bundled_run.log}"
+  fi
+done
+
 # ---- the documented example -----------------------------------------------------
 RUN_BUILD=$RUN_BUILD PYTHON=$PY bash examples/mlp/devtools_demo.sh "$OUT/example" > "$OUT/example.log" 2>&1
 if grep -aq "^OK$" "$OUT/example.log"; then

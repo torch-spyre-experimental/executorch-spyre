@@ -204,6 +204,36 @@ insp = inspect_run("out/lin/lin.etdp", "out/lin/lin.etrecord")
 (`spyre_delegate_metadata_parser`) and prints the table. The same parser can
 be passed to `Inspector(..., delegate_metadata_parser=...)` directly.
 
+## intermediate_output_tap and BundledProgram
+
+Both were evaluated on a Spyre pod in issue #11.
+
+**`devtools/intermediate_output_tap`** (tap intermediate values as extra program outputs):
+
+- **Partitioning:** tapping every op adds no delegates in allowlist or fallbacklist mode,
+  so taps do not fragment the graph. The extra CPU nodes are the tap placeholders, which
+  are never delegated.
+- **`STATS` taps in fallbacklist mode do not compile.** The partitioner pulls the STATS
+  reducer ops (`isnan`, `pow`, dtype casts) into the delegate, and Spyre has no kernels for
+  them (`aten::isnan` is not registered for the `spyre` backend).
+- **Use:** `FULL_TENSOR` taps, or allowlist mode, with Spyre. The `out{j}` delegate-output
+  logging above is the supported way to get per-delegate numerics.
+
+**BundledProgram** (`spyre_coverage_runner --bundled DIR`, using `DIR/spyre.bpte` from
+`scripts/devtools/eval/bundle_cases.py`):
+
+- **Static `.pte`:** the bundled verdict agrees with the manifest MATCH gate, at both the
+  gate's tolerance (atol 0.1, rtol 0.02) and ExecuTorch's defaults (0.01 / 0.01).
+- **Bucketed `.pte`:** only the largest bucket is comparable. ExecuTorch's
+  `verify_method_outputs` compares the full planned output, and a smaller bucket fills
+  only its front, so smaller buckets fail even when their values are right. The manifest
+  gate compares the real prefix.
+- **Error statistics:** ExecuTorch v1.5.1's `compute_method_output_error_stats` reads fp16
+  outputs as fp32 and reports nonsense, so `--bundled` prints only the pass/fail verdicts.
+  The upstream fix (pytorch/executorch#22018) is newer than v1.5.1.
+- **Use:** keep the manifest gate. BundledProgram adds nothing for static models and is
+  wrong for bucketed ones.
+
 ## Example and device checks
 
 - [`examples/mlp/devtools_demo.sh`](../examples/mlp/devtools_demo.sh) does export → run → inspect on

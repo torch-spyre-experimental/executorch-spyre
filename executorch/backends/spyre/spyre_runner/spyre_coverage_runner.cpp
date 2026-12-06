@@ -85,6 +85,7 @@
 #include <string>
 #include <vector>
 
+#include "bundled_util.h"
 #include "devtools_util.h"
 
 using executorch::aten::ScalarType;
@@ -459,6 +460,30 @@ void run_perf(const std::string& dir, const std::string& pte, const Case& c,
 int main(int argc, char** argv) {
   spyre_runner::DevtoolsSession devtools(
       spyre_runner::parse_devtools_args(&argc, argv));
+  // --bundled: also verify DIR/spyre.bpte (a BundledProgram with the manifest's
+  // cases, from scripts/devtools/eval/bundle_cases.py) with ExecuTorch's
+  // verifier, next to the manifest gate. Needs a SPYRE_DEVTOOLS build.
+  bool bundled = false;
+  {
+    int out = 1;
+    for (int i = 1; i < argc; ++i) {
+      if (std::string(argv[i]) == "--bundled") {
+        bundled = true;
+      } else {
+        argv[out++] = argv[i];
+      }
+    }
+    argc = out;
+  }
+#ifndef SPYRE_DEVTOOLS
+  if (bundled) {
+    fprintf(
+        stderr,
+        "--bundled needs a runner built with -DEXECUTORCH_SPYRE_DEVTOOLS=ON "
+        "(BundledProgram support)\n");
+    return 2;
+  }
+#endif
   const std::string dir = (argc > 1) ? argv[1] : "artifacts";
   const std::string manifest_path = dir + "/manifest.txt";
 
@@ -543,6 +568,17 @@ int main(int argc, char** argv) {
   if (!devtools.write()) {
     return 1;
   }
+
+#ifdef SPYRE_DEVTOOLS
+  // After the manifest gate, so its stdout and exit code are unchanged; the
+  // bundled verdicts are reported only and never change the exit code.
+  if (bundled) {
+    std::vector<uint8_t> bpte;
+    const spyre_runner::BundledVerdicts bv =
+        spyre_runner::run_bundled(dir + "/spyre.bpte", &bpte);
+    if (!bv.ran) printf("BUNDLED: error\n");
+  }
+#endif
 
   if (multi) {
     // Aggregate lines for the harness's grep: pass iff every case passed.

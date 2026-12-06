@@ -41,6 +41,8 @@ launch detached: `oc exec` connections drop after a few minutes over the VPN.
 | `M3.sync_each_kernel` | With `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1`, every forward logs its kernels in launch order ([`check_kernel_events.py`](../check_kernel_events.py)) |
 | `M3.buckets` | Bucketed MLP (`--buckets 1,4`): `b0/k0` for batch 1, `b1/k0` for batch 4, matching `bucket` metadata, `MATCH: pass` |
 | `M4.numeric_gap` | Linear at `--debug_level outputs`: `max_abs_error()` equals the runner's `max_abs_err` |
+| `eval.tap_partition.{allowlist,fallbacklist}` | `intermediate_output_tap` vs. untapped partitioning ([`tap_partition.py`](../eval/tap_partition.py)); reported, not gated |
+| `eval.bundled.{linear,mixed,bucketed}` | `spyre_coverage_runner --bundled` (BundledProgram, ExecuTorch's verifier) agrees with the manifest MATCH; for a bucketed `.pte` only the largest bucket is comparable |
 | `example.devtools_demo` | [`examples/mlp/devtools_demo.sh`](../../../examples/mlp/devtools_demo.sh) end to end |
 
 Two checks are not here, because no model runs them on a device today. Multi-kernel ordering
