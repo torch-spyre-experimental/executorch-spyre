@@ -615,7 +615,7 @@ echo; echo "--- T12: SPYRE_DEVTOOLS=1 -> devtools flags + etdump libs checked --
      && grep -q "EXECUTORCH_SPYRE_DEVTOOLS=ON" "$DT_LOG" \
      && echo "$DT_OUT" | grep -q "OK  libetdump.a" \
      && echo "$DT_OUT" | grep -q "SPYRE_DEVTOOLS=1)" \
-     && [ "$(cat "$DT_INSTALL/.spyre_devtools")" = 1 ]; then
+     && grep -q "^1 executorch-v1.5.1-etdump-fp16.patch" "$DT_INSTALL/.spyre_devtools"; then
     pass "T12: SPYRE_DEVTOOLS=1 -> devtools ET + runner, libs checked"
   else
     fail "T12: SPYRE_DEVTOOLS=1" "rc=$DT_RC; cmake log: $(cat "$DT_LOG"); output: $DT_OUT"
@@ -631,7 +631,7 @@ echo; echo "--- T12: SPYRE_DEVTOOLS=1 -> devtools flags + etdump libs checked --
 
   # Mode flip 1 -> 0: the devtools install must NOT be reused.
   DT_INSTALL_OVERRIDE="$DT_INSTALL" run_devtools_case t12c 0 0
-  if [ "$DT_RC" = 0 ] && echo "$DT_OUT" | grep -q "rebuilding for SPYRE_DEVTOOLS=0" \
+  if [ "$DT_RC" = 0 ] && echo "$DT_OUT" | grep -q "rebuilding as '0'" \
      && grep -q -- "--target install" "$DT_LOG"; then
     pass "T12c: SPYRE_DEVTOOLS change -> ExecuTorch rebuilt"
   else
@@ -653,6 +653,53 @@ echo; echo "--- T13: SPYRE_DEVTOOLS=1 but no etdump in install / bad value ---"
     pass "T13b: SPYRE_DEVTOOLS=yes -> exit 2"
   else
     fail "T13b: bad value" "rc=$DT_RC; output: $DT_OUT"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# T14 — SPYRE_DEVTOOLS=1 applies the ET backport patches to a real git tree
+# ---------------------------------------------------------------------------
+echo; echo "--- T14: devtools patches applied once, then detected ---"
+{
+  REAL_GIT=$(command -v git)
+  D=$(make_stub_dir t14)
+  make_common_stubs "$D"
+  rm -f "$D/git"                 # this test needs the real git for `git apply`
+  make_python_stub "$D" "2.14.1"
+  make_logging_cmake_stub "$D"
+  SRC="$TMPROOT/t14-et-src"
+  # A tree holding the one hunk's context from ExecuTorch v1.5.1.
+  mkdir -p "$SRC/devtools/etdump"
+  touch "$SRC/CMakeLists.txt"
+  sed -n '/^@@/,/^--/p' "$SCRIPT_DIR/../patches/executorch-v1.5.1-etdump-fp16.patch" \
+    | grep -v '^@@\|^+\|^--' | sed 's/^[ -]//' > "$SRC/devtools/etdump/etdump_flatcc.cpp"
+  ( cd "$SRC" && "$REAL_GIT" init -q . && "$REAL_GIT" add -A && \
+    "$REAL_GIT" -c user.email=t@t -c user.name=t commit -qm base )
+  t14_run() {
+    env PATH="$D:$PATH" HOME_DIR="$TMPROOT/home" XDG_CACHE_HOME="$TMPROOT/cache" "${SPYRE_VARS[@]}" \
+      VENV="$D/.." ET_INSTALL="$TMPROOT/t14-et-install" ET_SRC="$SRC" \
+      RUN_BUILD="$TMPROOT/t14-run-build" CMAKE_LOG="$TMPROOT/t14-cmake.log" \
+      SPYRE_DEVTOOLS=1 INSTALL_DEVTOOLS_LIBS=1 bash "$SUT" 2>&1
+  }
+  O1=$(t14_run) && R1=0 || R1=$?
+  O2=$(t14_run) && R2=0 || R2=$?
+  if [ "$R1" = 0 ] && echo "$O1" | grep -q "patch executorch-v1.5.1-etdump-fp16.patch: applied" \
+     && grep -q "ScalarType::Half" "$SRC/devtools/etdump/etdump_flatcc.cpp" \
+     && [ "$R2" = 0 ] && echo "$O2" | grep -q "etdump-fp16.patch: already applied"; then
+    pass "T14: fp16 ETDump patch applied, then detected as applied"
+  else
+    fail "T14: devtools patch" "rc1=$R1 rc2=$R2; out1: $O1; out2: $O2"
+  fi
+  # SPYRE_DEVTOOLS=0 never touches the source.
+  ( cd "$SRC" && "$REAL_GIT" checkout -q -- . )
+  O3=$(env PATH="$D:$PATH" HOME_DIR="$TMPROOT/home" XDG_CACHE_HOME="$TMPROOT/cache" "${SPYRE_VARS[@]}" \
+         VENV="$D/.." ET_INSTALL="$TMPROOT/t14-et-install-off" ET_SRC="$SRC" \
+         RUN_BUILD="$TMPROOT/t14-run-build-off" CMAKE_LOG="$TMPROOT/t14-cmake-off.log" \
+         SPYRE_DEVTOOLS=0 bash "$SUT" 2>&1) || true
+  if ! echo "$O3" | grep -q "patch " && ! grep -q "ScalarType::Half" "$SRC/devtools/etdump/etdump_flatcc.cpp"; then
+    pass "T14b: SPYRE_DEVTOOLS=0 leaves the ExecuTorch source unpatched"
+  else
+    fail "T14b: SPYRE_DEVTOOLS=0 patched the source" "$O3"
   fi
 }
 

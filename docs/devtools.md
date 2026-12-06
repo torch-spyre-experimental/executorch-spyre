@@ -164,6 +164,10 @@ Notes:
 - A bucketed `.pte` is logged at the selected bucket's real shape, but the
   ETRecord holds only one set of inputs, so compare gaps only for the shape that
   was exported.
+- ExecuTorch v1.5.1 cannot write fp16 tensors to an ETDump. `SPYRE_DEVTOOLS=1`
+  therefore applies the upstream fix as a patch (see
+  [`scripts/patches/`](../scripts/patches/README.md)). A devtools install
+  built before that patch is rebuilt automatically.
 - ExecuTorch aborts the run if the debug buffer fills up. Size it with
   `--debug_buffer_size` (default 16 MiB).
 - At this level ExecuTorch's own events for the delegate's *inputs* are also
