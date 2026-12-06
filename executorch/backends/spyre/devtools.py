@@ -315,6 +315,55 @@ def _gap_inspector(etdump_path, etrecord_path, debug_buffer_path):
     return insp
 
 
+def _shape_safe(comparator_cls_or_obj):
+    """Wrap an ExecuTorch numerical comparator so a shape mismatch gives NaN.
+
+    A delegate output can be a fragment of one source op: when ``to_edge``
+    decomposes an op (e.g. ``linear`` into ``permute`` / ``view`` / ``mm``)
+    and only part of it is delegated, the delegate's output carries the op's
+    debug handle but holds an intermediate shape, and the op's real result is
+    computed later on the CPU. There is no AOT value to compare it with, so
+    the row reports ``nan`` instead of failing the whole comparison. Equal
+    element counts with different shapes (e.g. a dropped leading 1) are
+    compared after a reshape.
+    """
+    from executorch.devtools.inspector._inspector_utils import (
+        convert_to_float_tensor,
+    )
+    from executorch.devtools.inspector.numerical_comparator.numerical_comparator_base import (
+        NumericalComparatorBase,
+    )
+
+    base = comparator_cls_or_obj
+
+    class _ShapeSafe(NumericalComparatorBase):
+        def element_compare(self, a, b) -> float:
+            ta, tb = convert_to_float_tensor(a), convert_to_float_tensor(b)
+            if ta.numel() != tb.numel():
+                return float("nan")
+            return base.element_compare(ta, tb.reshape(ta.shape))
+
+    return _ShapeSafe()
+
+
+def _builtin_comparator(distance: str):
+    from executorch.devtools.inspector.numerical_comparator.l1_numerical_comparator import (
+        L1Comparator,
+    )
+    from executorch.devtools.inspector.numerical_comparator.mse_numerical_comparator import (
+        MSEComparator,
+    )
+    from executorch.devtools.inspector.numerical_comparator.snr_numerical_comparator import (
+        SNRComparator,
+    )
+
+    table = {"L1": L1Comparator, "MSE": MSEComparator, "SNR": SNRComparator}
+    key = distance.strip().upper()
+    if key not in table:
+        raise ValueError(f"unsupported distance {distance!r}; use L1, MSE or SNR")
+    return table[key]()
+
+
 def numeric_gap(
     etdump_path: "str | os.PathLike",
     etrecord_path: "str | os.PathLike",
@@ -326,11 +375,13 @@ def numeric_gap(
     Needs a run with ``--debug_level outputs`` (or ``intermediates``), its debug
     buffer, and an ETRecord saved with ``inputs`` (see :func:`save_etrecord`).
     ``distance`` is one of ExecuTorch's ``"L1"``, ``"MSE"``, ``"SNR"``. Each row
-    pairs a group of source ops with the runtime value that covers them: a
-    delegate's output, or a CPU-fallback op's output.
+    pairs a delegate output (``out{j}``) or a CPU-fallback op's output with the
+    AOT value of the source op that produces it. A ``nan`` gap marks a delegate
+    output that is only part of a decomposed source op (see
+    :func:`_shape_safe`); it has no AOT counterpart.
     """
     insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
-    return insp.calculate_numeric_gap(distance)
+    return insp.calculate_numeric_gap(_shape_safe(_builtin_comparator(distance)))
 
 
 def max_abs_error(
@@ -340,25 +391,14 @@ def max_abs_error(
 ):
     """Per-row max absolute error (the runners' ``max_abs_err``) of a run.
 
-    A thin wrapper over :func:`numeric_gap` with a max-abs comparator, so the
-    number can be compared directly with the runner's own MATCH line.
+    Same rows as :func:`numeric_gap`, with a max-abs comparator, so each number
+    can be compared directly with the runner's own MATCH line.
     """
-    from executorch.devtools.inspector.numerical_comparator.numerical_comparator_base import (
-        NumericalComparatorBase,
-    )
 
-    class _MaxAbs(NumericalComparatorBase):
-        def element_compare(self, a, b) -> float:
-            from executorch.devtools.inspector._inspector_utils import (
-                convert_to_float_tensor,
-            )
-
-            return (
-                (convert_to_float_tensor(a) - convert_to_float_tensor(b))
-                .abs()
-                .max()
-                .item()
-            )
+    class _MaxAbs:
+        @staticmethod
+        def element_compare(a, b) -> float:
+            return (a - b).abs().max().item()
 
     insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
-    return insp.calculate_numeric_gap(_MaxAbs())
+    return insp.calculate_numeric_gap(_shape_safe(_MaxAbs()))

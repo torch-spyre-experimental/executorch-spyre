@@ -642,3 +642,16 @@ def test_numeric_gap_needs_a_debug_buffer(
     etdp, rec, _, _ = _gap_fixture(tmp_path)
     with pytest.raises(FileNotFoundError, match="--debug_level outputs"):
         devtools.numeric_gap(etdp, rec, tmp_path / "missing.bin")
+
+
+def test_shape_safe_comparator_marks_fragments_nan():
+    import math
+
+    l1 = devtools._shape_safe(devtools._builtin_comparator("L1"))
+    a = torch.ones(1, 16, 64)
+    # Same element count, different shape (dropped leading 1): compared.
+    assert l1.element_compare(a, torch.zeros(16, 64)) == pytest.approx(16 * 64)
+    # Different element count: a fragment of a decomposed op, no AOT match.
+    assert math.isnan(l1.element_compare(torch.ones(1, 16, 256), torch.zeros(16, 64)))
+    with pytest.raises(ValueError, match="unsupported distance"):
+        devtools._builtin_comparator("cosine")
