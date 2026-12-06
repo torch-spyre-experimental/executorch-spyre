@@ -16,6 +16,8 @@ The demo is split into two distinct stages:
    - Executes through the ExecuTorch C++ runtime on physical Spyre hardware (`FLEX_DEVICE=PF`, `spyre:0`).
    - Compares on-device output with deterministic CPU fp16 reference data.
    - **Requires physical Spyre hardware access** (Spyre dev pod).
+   - Optional §4: profile and debug the run with ExecuTorch devtools (ETRecord, ETDump, Inspector).
+     Needs a runner built with `SPYRE_DEVTOOLS=1`; see [`docs/devtools.md`](../../docs/devtools.md).
 
 ---
 
