@@ -72,6 +72,7 @@ import torch
 from executorch.backends.spyre.devtools import (
     build_debug_handle_map,
     kernel_debug_id,
+    output_debug_handles,
     partition_debug_handles,
 )
 from executorch.backends.spyre.spyre_layout import (
@@ -1351,7 +1352,7 @@ class SpyreBackend(BackendDetails):
                 debug_handle_map=build_debug_handle_map(
                     partition_debug_handles(gm),
                     kernel_ids,
-                    n_outputs=len(output_specs),
+                    output_handles=output_debug_handles(gm),
                 ),
             )
         finally:
@@ -1499,7 +1500,7 @@ class SpyreBackend(BackendDetails):
                 debug_handle_map=build_debug_handle_map(
                     partition_debug_handles(gm),
                     kernel_ids,
-                    n_outputs=len(rep_output_specs or []),
+                    output_handles=output_debug_handles(gm),
                 ),
             )
         finally:

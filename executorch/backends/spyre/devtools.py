@@ -26,9 +26,11 @@ AOT side (this module, host-only):
     kernel->node attribution lands they map to the whole partition too.
 
   - output ids from :func:`output_debug_id` -- ``out{j}`` for delegate output
-    ``j`` -- each maps to the whole partition. The runtime logs the delegate's
-    outputs under these ids at ``--debug_level outputs``, so the Inspector can
-    compare them with the AOT reference (:func:`numeric_gap`).
+    ``j`` -- each maps to the debug handle of the node that produces that
+    output (:func:`output_debug_handles`), or to the whole partition when the
+    output has no producing node. The runtime logs the delegate's outputs
+    under these ids at ``--debug_level outputs``, so the Inspector compares
+    each with that node's AOT value (:func:`numeric_gap`).
 
   ``preprocess`` writes each kernel's id into its header entry (``debug_id``),
   so the C++ runtime never builds names itself, and returns the map as
@@ -99,18 +101,52 @@ def partition_debug_handles(graph_module: torch.fx.GraphModule) -> Tuple[int, ..
     return tuple(sorted(handles))
 
 
+def output_debug_handles(
+    graph_module: torch.fx.GraphModule,
+) -> list:
+    """Per delegate output, the debug handle(s) of the node that produces it.
+
+    One entry per argument of the partition's output node, in output order
+    (the order the delegate returns them). An entry is ``None`` when the output
+    is not produced by a ``call_function`` with a debug handle (e.g. an input
+    returned as is); such an output is attributed to the whole partition.
+    """
+    out_node = next(
+        (n for n in graph_module.graph.nodes if getattr(n, "op", None) == "output"),
+        None,
+    )
+    if out_node is None:  # not a real FX graph (e.g. a test stub): no outputs
+        return []
+    args = out_node.args[0]
+    if not isinstance(args, (list, tuple)):
+        args = (args,)
+    result = []
+    for a in args:
+        h = getattr(a, "meta", {}).get("debug_handle") if a is not None else None
+        if getattr(a, "op", None) == "call_function" and isinstance(h, int):
+            result.append((h,))
+        elif getattr(a, "op", None) == "call_function" and isinstance(h, (list, tuple)):
+            result.append(tuple(x for x in h if isinstance(x, int)) or None)
+        else:
+            result.append(None)
+    return result
+
+
 def build_debug_handle_map(
     handles: Sequence[int],
     kernel_ids: Iterable[str] = (),
     kernel_handles: Optional[Dict[str, Sequence[int]]] = None,
-    n_outputs: int = 0,
+    output_handles: Sequence[Optional[Sequence[int]]] = (),
 ) -> Optional[Dict[str, Tuple[int, ...]]]:
     """Build the delegate's ``debug_handle_map`` (string keys only).
 
     Every phase id, every id in ``kernel_ids`` and ``out0`` .. ``out{n-1}`` for
-    the ``n_outputs`` delegate outputs get an entry. A kernel maps to
-    ``kernel_handles[kid]`` when given (fine attribution), else to all of
-    ``handles`` (coarse attribution); an output maps to the whole partition.
+    the ``n = len(output_handles)`` delegate outputs get an entry. A kernel maps
+    to ``kernel_handles[kid]`` when given (fine attribution), else to all of
+    ``handles`` (coarse attribution). Output ``j`` maps to
+    ``output_handles[j]`` (its producing node, see
+    :func:`output_debug_handles`), or to the whole partition when that is
+    ``None`` or outside the partition.
     Returns ``None`` when the partition has no debug handles at all --
     ExecuTorch then records no delegate map, exactly as before this was added.
     """
@@ -124,11 +160,12 @@ def build_debug_handle_map(
             raise ValueError(f"duplicate delegate debug id {kid!r}")
         fine = tuple(sorted(set(kernel_handles.get(kid, ())) & set(all_handles)))
         out[kid] = fine or all_handles
-    for j in range(n_outputs):
+    for j, oh in enumerate(output_handles):
         oid = output_debug_id(j)
         if oid in out:
             raise ValueError(f"duplicate delegate debug id {oid!r}")
-        out[oid] = all_handles
+        fine = tuple(sorted(set(oh or ()) & set(all_handles)))
+        out[oid] = fine or all_handles
     return out
 
 
@@ -264,6 +301,12 @@ def _gap_inspector(etdump_path, etrecord_path, debug_buffer_path):
     insp = inspect_run(etdump_path, etrecord_path, debug_buffer_path, print_table=False)
     for block in insp.event_blocks:
         block.events = [e for e in block.events if e.debug_data]
+        # Each out{j} event holds exactly one of the delegate's outputs. The
+        # Inspector otherwise takes the delegate's full output count from the
+        # program and indexes past the single logged value.
+        for e in block.events:
+            if (e.delegate_debug_identifier or "").startswith("out"):
+                e.num_outputs = 1
     if not any(block.events for block in insp.event_blocks):
         raise ValueError(
             f"{etdump_path}: no logged outputs. Run the runner with "

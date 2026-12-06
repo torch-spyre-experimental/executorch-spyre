@@ -37,6 +37,7 @@ from executorch.backends.spyre.devtools import (  # noqa: E402
     PHASE_IDS,
     build_debug_handle_map,
     kernel_debug_id,
+    output_debug_handles,
     output_debug_id,
     partition_debug_handles,
 )
@@ -253,7 +254,11 @@ def stub_preprocess_with_map(monkeypatch):
         payload = struct.pack("<I", len(raw)) + raw
         return PreprocessResult(
             processed_bytes=payload,
-            debug_handle_map=build_debug_handle_map(handles, ["k0"], n_outputs=1),
+            debug_handle_map=build_debug_handle_map(
+                handles,
+                ["k0"],
+                output_handles=output_debug_handles(edge_program.graph_module),
+            ),
         )
 
     monkeypatch.setattr(SpyreBackend, "preprocess", staticmethod(preprocess))
@@ -462,10 +467,37 @@ def test_output_debug_id():
         output_debug_id(-1)
 
 
-def test_map_has_output_ids_covering_the_partition():
-    m = build_debug_handle_map([4, 2], ["k0"], n_outputs=2)
-    assert m["out0"] == m["out1"] == (2, 4)
-    assert "out2" not in m
+def test_map_output_ids_point_at_their_producing_node():
+    m = build_debug_handle_map([4, 2, 7], ["k0"], output_handles=[(7,), None, (99,)])
+    assert m["out0"] == (7,)  # its producing node
+    assert m["out1"] == (2, 4, 7)  # no producer: the whole partition
+    assert m["out2"] == (2, 4, 7)  # producer outside the partition: ditto
+    assert "out3" not in m
+
+
+def test_output_debug_handles_follows_output_order():
+    class TwoOut(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Linear(8, 8)
+            self.b = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            h = torch.relu(self.a(x))
+            return self.b(h), h, x
+
+    gm = (
+        to_edge(torch.export.export(TwoOut(), (torch.randn(2, 8),)))
+        .exported_program()
+        .graph_module
+    )
+    nodes = {n.name: n for n in gm.graph.nodes}
+    oh = output_debug_handles(gm)
+    assert len(oh) == 3
+    out_args = gm.graph.output_node().args[0]
+    assert oh[0] == (nodes[out_args[0].name].meta["debug_handle"],)
+    assert oh[1] == (nodes[out_args[1].name].meta["debug_handle"],)
+    assert oh[2] is None  # an input returned as is has no producing op
 
 
 def test_output_ids_match_the_runtime_header():
@@ -588,7 +620,9 @@ def test_numeric_gap_compares_delegate_output_with_reference(
     assert len(df) == 1
     row = df.iloc[0]
     assert list(row["runtime_ops"]) == ["out0"]
-    assert {"linear", "relu", "linear_1"} <= set(row["aot_ops"])
+    # out0 is attributed to the node that produces it (the last linear), so
+    # it is compared with that node's AOT value, not the whole partition.
+    assert list(row["aot_ops"]) == ["linear_1"]
     assert row["gap"][0] == pytest.approx(0.01 * y.numel(), rel=1e-3)
 
 
