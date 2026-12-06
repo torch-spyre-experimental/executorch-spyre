@@ -15,8 +15,10 @@
 # Every tracked file is a candidate; each hook narrows itself by file type (its
 # own `types`/`types_or`), so a new .yml/.md/.sh/CMake file is covered without
 # editing this filter. spyre2 is out of scope and hands-off, so it is excluded
-# here for all hooks.
-exclude: ^(executorch/backends/spyre2/|examples/spyre2_mm/|docs/spyre2-early-access\.md$)
+# here for all hooks. Vendored upstream patches (scripts/patches/*.patch) are
+# kept byte-for-byte: their trailing whitespace is diff context, and the
+# whitespace fixers would break them.
+exclude: ^(executorch/backends/spyre2/|examples/spyre2_mm/|docs/spyre2-early-access\.md$|scripts/patches/.*\.patch$)
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks

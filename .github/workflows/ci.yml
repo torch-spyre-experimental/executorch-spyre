@@ -126,9 +126,9 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 20
     env:
-      # 57 dependency-free tests + 9 SpyreTracing tests (need the ET checkout
+      # 57 dependency-free tests + 11 SpyreTracing tests (need the ET checkout
       # below); a floor above 57 fails the job if the tracing test is skipped.
-      GTEST_MIN_PASSED: 66
+      GTEST_MIN_PASSED: 68
 
     steps:
       # The host-only test build needs gtest + nlohmann-json only, not the

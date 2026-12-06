@@ -53,6 +53,7 @@ from torch.export.exported_program import ExportedProgram
 from executorch.backends.spyre.devtools import (
     build_debug_handle_map,
     kernel_debug_id,
+    output_debug_handles,
     partition_debug_handles,
 )
 
@@ -319,6 +320,8 @@ class Spyre2Backend(BackendDetails):
         return PreprocessResult(
             processed_bytes=_pack_payload(header, tar_bytes),
             debug_handle_map=build_debug_handle_map(
-                partition_debug_handles(gm), [kernel_debug_id(0)]
+                partition_debug_handles(gm),
+                [kernel_debug_id(0)],
+                output_handles=output_debug_handles(gm),
             ),
         )

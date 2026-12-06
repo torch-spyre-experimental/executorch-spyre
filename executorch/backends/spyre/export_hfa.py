@@ -898,7 +898,7 @@ def main():
             f.write(et.buffer)
         stage("PTE", True, f"{len(et.buffer)} bytes")
         if args.etrecord:
-            save_etrecord(et, args.etrecord)
+            save_etrecord(et, args.etrecord, ex_args)
             stage("ETRecord", True, args.etrecord)
     except Exception as e:  # noqa: BLE001
         stage(

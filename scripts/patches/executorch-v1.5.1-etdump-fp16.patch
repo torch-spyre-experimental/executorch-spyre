@@ -1,0 +1,55 @@
+From 6e4690c07eae94764b0d45ef883a9676c6bd9ef5 Mon Sep 17 00:00:00 2001
+From: Jacob Stevens <stevens.jacob1492@gmail.com>
+Date: Thu, 3 Dec 2026 11:19:01 -0500
+Subject: [PATCH] Support FP16 tensor outputs in the ETDump writer (#26009)
+
+### Summary
+
+The shared FP16 SiLU case added in #25987 exposed a gap in the ETDump
+writer. The Cadence runner executes the model successfully, but the
+writer rejects the Half output and the inspector fails while decoding
+the dump. [Failing Cadence
+job](https://github.com/pytorch/executorch/actions/runs/47124920383/job/144318710367)
+
+Map `ScalarType::Half` to the existing FlatBuffer `HALF` enum. The
+inspector already decodes that enum as `torch.float16`. The device
+tensor test now logs an FP16 program output and checks its serialized
+dtype and the copied payload bytes.
+
+Authored with assistance from OpenAI Codex.
+
+### Test plan
+
+```sh
+cmake --build build --target etdump_device_test etdump_device_no_allocator_test
+ctest --test-dir build -R '^etdump_device(_no_allocator)?_test$' --output-on-failure
+```
+
+On macOS arm64, the updated test reproduced the writer rejection before
+the fix. All three tests in the two targets passed after the fix.
+
+A separate local smoke test serialized the six FP16 reference outputs
+from the failing SiLU case, decompiled the ETDump with `flatc`, and read
+it with `CadenceETDump.get_outputs()`. All six bit patterns matched,
+including the smallest negative FP16 subnormal. The full Linux Cadence
+operator job remains for CI.
+---
+ devtools/etdump/etdump_flatcc.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/devtools/etdump/etdump_flatcc.cpp b/devtools/etdump/etdump_flatcc.cpp
+index e711ca3446..a7b61c0811 100644
+--- a/devtools/etdump/etdump_flatcc.cpp
++++ b/devtools/etdump/etdump_flatcc.cpp
+@@ -56,6 +56,8 @@ Result<executorch_flatbuffer_ScalarType_enum_t> get_flatbuffer_scalar_type(
+       return executorch_flatbuffer_ScalarType_CHAR;
+     case executorch::aten::ScalarType::Short:
+       return executorch_flatbuffer_ScalarType_SHORT;
++    case executorch::aten::ScalarType::Half:
++      return executorch_flatbuffer_ScalarType_HALF;
+     case executorch::aten::ScalarType::Float:
+       return executorch_flatbuffer_ScalarType_FLOAT;
+     case executorch::aten::ScalarType::Int:
+-- 
+2.54.0 (Apple Git-157)
+

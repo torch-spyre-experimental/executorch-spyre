@@ -44,7 +44,7 @@ using ::executorch::runtime::LoggedEValueType;
 using ::executorch::runtime::Result;
 
 struct Recorded {
-  std::string kind;  // "start" | "end" | "log"
+  std::string kind;  // "start" | "end" | "log" | "output"
   std::string name;
   DelegateDebugIntId int_id = 0;
   int64_t event_id = 0;
@@ -101,8 +101,14 @@ class RecordingTracer : public EventTracer {
     return true;
   }
   Result<bool> log_intermediate_output_delegate(
-      const char*, DelegateDebugIntId,
-      const executorch::aten::Tensor&) override {
+      const char* name, DelegateDebugIntId id,
+      const executorch::aten::Tensor& t) override {
+    Recorded r;
+    r.kind = "output";
+    r.name = name ? name : "";
+    r.int_id = id;
+    r.start = t.numel();  // reuse: element count of the logged tensor
+    events.push_back(r);
     return true;
   }
   Result<bool> log_intermediate_output_delegate(
@@ -229,6 +235,45 @@ TEST_F(SpyreTracing, PhaseIdsMatchTheAotMap) {
   EXPECT_EQ(ids,
             (std::vector<std::string>{"init", "h2d", "alloc", "launch_submit",
                                       "device_sync", "d2h"}));
+}
+
+TEST_F(SpyreTracing, OutputIdsMatchTheAotMap) {
+  // Must equal output_debug_id() in executorch/backends/spyre/devtools.py.
+  EXPECT_EQ(output_debug_id(0), "out0");
+  EXPECT_EQ(output_debug_id(12), "out12");
+}
+
+TEST_F(SpyreTracing, LogOutputOnlyAtOutputsLevel) {
+  float data[6] = {0, 1, 2, 3, 4, 5};
+  ::executorch::aten::TensorImpl::SizesType sizes[2] = {2, 3};
+  ::executorch::aten::TensorImpl::DimOrderType dim_order[2] = {0, 1};
+  ::executorch::aten::TensorImpl::StridesType strides[2] = {3, 1};
+  ::executorch::aten::TensorImpl impl(::executorch::aten::ScalarType::Float, 2,
+                                      sizes, data, dim_order, strides);
+  const ::executorch::aten::Tensor t(&impl);
+  using ::executorch::runtime::EventTracerDebugLogLevel;
+
+  RecordingTracer none;  // default level: kNoLogging
+  EXPECT_FALSE(want_outputs(&none));
+  log_output(&none, 0, t);
+  EXPECT_TRUE(none.events.empty());
+
+  for (auto level : {EventTracerDebugLogLevel::kProgramOutputs,
+                     EventTracerDebugLogLevel::kIntermediateOutputs}) {
+    RecordingTracer rec;
+    rec.set_event_tracer_debug_level(level);
+    EXPECT_TRUE(want_outputs(&rec));
+    log_output(&rec, 1, t);
+    ASSERT_EQ(rec.events.size(), 1u);
+    EXPECT_EQ(rec.events[0].kind, "output");
+    EXPECT_EQ(rec.events[0].name, "out1");
+    EXPECT_EQ(rec.events[0].int_id,
+              ::executorch::runtime::kUnsetDelegateDebugIntId);
+    EXPECT_EQ(rec.events[0].start, 6);
+  }
+
+  EXPECT_FALSE(want_outputs(nullptr));
+  log_output(nullptr, 0, t);  // must not crash
 }
 
 TEST(SpyreTracingMetadata, EncodesOnlySetFields) {

@@ -531,7 +531,7 @@ def main() -> None:
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
     if args.etrecord:
-        save_etrecord(et, args.etrecord)
+        save_etrecord(et, args.etrecord, (tx, tcos, tsin, tmask))
 
     manifest = ["pte spyre_attention.pte"]
     meta_cases = []

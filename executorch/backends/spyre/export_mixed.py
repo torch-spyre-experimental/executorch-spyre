@@ -150,7 +150,7 @@ def main() -> None:
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
     if args.etrecord:
-        save_etrecord(et, args.etrecord)
+        save_etrecord(et, args.etrecord, (x,))
 
     ref = _cpu_ref(mod, x)
     _dump_fp16(os.path.join(args.out_dir, "x.bin"), x)

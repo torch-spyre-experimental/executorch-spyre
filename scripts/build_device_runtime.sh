@@ -44,6 +44,8 @@
 #   (--etdump_path etc.; docs/devtools.md). Default 0 builds exactly as before.
 #   The ET install records which mode built it (.spyre_devtools), and a mode
 #   change forces a rebuild instead of reusing an install of the other kind.
+#   With SPYRE_DEVTOOLS=1 the ET source also gets scripts/patches/*.patch
+#   (backports of upstream fixes the devtools path needs; see that directory).
 #
 #   PATH OVERRIDES (env): REPO, ET_SRC, ET_INSTALL, RUN_BUILD, VENV, HOME_DIR,
 #   XDG_CACHE_HOME. Defaults are the /work dev-pod layout. Override to retarget
@@ -113,6 +115,28 @@ else
   echo "  found existing $ET_SRC ($(du -sh "$ET_SRC" | cut -f1))"
 fi
 
+# Devtools backports: upstream ExecuTorch fixes newer than $ET_TAG that the
+# ETDump path needs (e.g. fp16 tensors in the ETDump writer). Applied only with
+# SPYRE_DEVTOOLS=1, idempotently: a patch that is already in the tree is
+# skipped, one that neither applies nor is present fails the build.
+ET_PATCHES=()
+if [ "$SPYRE_DEVTOOLS" = 1 ]; then
+  for patch in "$REPO"/scripts/patches/executorch-"$ET_TAG"-*.patch; do
+    [ -f "$patch" ] || continue
+    name=$(basename "$patch")
+    if git -C "$ET_SRC" apply --check --reverse "$patch" 2>/dev/null; then
+      echo "  patch $name: already applied"
+    elif git -C "$ET_SRC" apply --check "$patch" 2>/dev/null; then
+      git -C "$ET_SRC" apply "$patch"
+      echo "  patch $name: applied"
+    else
+      echo "FATAL: patch $name does not apply to $ET_SRC" >&2
+      exit 3
+    fi
+    ET_PATCHES+=("$name")
+  done
+fi
+
 echo "=== [2] buck2 needs python 'zstd' in the build venv ==="
 SP=$("$PY" -c "import site; print(site.getsitepackages()[0])")
 if ! "$PY" -c "import zstd" 2>/dev/null; then
@@ -125,15 +149,18 @@ echo "=== [3] configure ExecuTorch (PORTABLE OPS ON) ==="
 # Idempotent: skip the (long) ET build if a complete install is already present.
 ET_CFG=$(find "$ET_INSTALL" -name executorch-config.cmake 2>/dev/null | head -1 || true)
 ET_MODE_FILE="$ET_INSTALL/.spyre_devtools"
+# The mode marker records the devtools flag and the patch set, so adding a
+# backport rebuilds an install made without it.
+ET_MODE_WANT="$SPYRE_DEVTOOLS${ET_PATCHES[*]+ ${ET_PATCHES[*]}}"
 if [ -n "$ET_CFG" ] && [ -f "$ET_INSTALL/lib64/libportable_ops_lib.a" -o -f "$ET_INSTALL/lib/libportable_ops_lib.a" ]; then
   # An install without the marker predates SPYRE_DEVTOOLS and was built with
   # devtools off.
   ET_MODE=$(cat "$ET_MODE_FILE" 2>/dev/null || echo 0)
-  if [ "$ET_MODE" = "$SPYRE_DEVTOOLS" ]; then
+  if [ "$ET_MODE" = "$ET_MODE_WANT" ]; then
     echo "  ExecuTorch already installed ($ET_CFG, SPYRE_DEVTOOLS=$ET_MODE) — skipping stages [3][4]"
     SKIP_ET=1
   else
-    echo "  ExecuTorch install was built with SPYRE_DEVTOOLS=$ET_MODE; rebuilding for SPYRE_DEVTOOLS=$SPYRE_DEVTOOLS"
+    echo "  ExecuTorch install was built as '$ET_MODE'; rebuilding as '$ET_MODE_WANT'"
   fi
 fi
 if [ -z "${SKIP_ET:-}" ]; then
@@ -157,7 +184,7 @@ rm -rf "${ET_BUILD:?}" "${ET_INSTALL:?}"
 
 echo "=== [4] build + install ExecuTorch ==="
 "$CMAKE" --build "$ET_BUILD" -j"$(nproc)" --target install
-echo "$SPYRE_DEVTOOLS" > "$ET_MODE_FILE"
+echo "$ET_MODE_WANT" > "$ET_MODE_FILE"
 fi  # end SKIP_ET guard
 
 echo "=== [5] sanity: the libs the runner links must exist ==="

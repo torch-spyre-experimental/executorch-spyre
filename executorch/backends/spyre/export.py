@@ -505,7 +505,7 @@ def main(argv: "list[str] | None" = None) -> None:
     with open(pte_path, "wb") as f:
         f.write(et.buffer)
     if args.etrecord:
-        save_etrecord(et, args.etrecord)
+        save_etrecord(et, args.etrecord, inputs)
         print(f"wrote ETRecord {args.etrecord}")
 
     meta_inputs = []

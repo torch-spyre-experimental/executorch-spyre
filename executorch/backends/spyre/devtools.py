@@ -25,6 +25,13 @@ AOT side (this module, host-only):
     (v3, bucketed) -- each maps to that kernel's edge nodes. Until fine
     kernel->node attribution lands they map to the whole partition too.
 
+  - output ids from :func:`output_debug_id` -- ``out{j}`` for delegate output
+    ``j`` -- each maps to the debug handle of the node that produces that
+    output (:func:`output_debug_handles`), or to the whole partition when the
+    output has no producing node. The runtime logs the delegate's outputs
+    under these ids at ``--debug_level outputs``, so the Inspector compares
+    each with that node's AOT value (:func:`numeric_gap`).
+
   ``preprocess`` writes each kernel's id into its header entry (``debug_id``),
   so the C++ runtime never builds names itself, and returns the map as
   ``PreprocessResult.debug_handle_map``.
@@ -64,6 +71,16 @@ def kernel_debug_id(kernel: int, bucket: Optional[int] = None) -> str:
     return f"k{kernel}" if bucket is None else f"b{bucket}/k{kernel}"
 
 
+def output_debug_id(index: int) -> str:
+    """Delegate debug id under which the runtime logs delegate output ``index``.
+
+    Must match ``output_debug_id()`` in ``runtime/SpyreTracing.h``.
+    """
+    if index < 0:
+        raise ValueError(f"negative output index: {index}")
+    return f"out{index}"
+
+
 def partition_debug_handles(graph_module: torch.fx.GraphModule) -> Tuple[int, ...]:
     """Sorted, de-duplicated debug handles of every ``call_function`` node.
 
@@ -84,18 +101,54 @@ def partition_debug_handles(graph_module: torch.fx.GraphModule) -> Tuple[int, ..
     return tuple(sorted(handles))
 
 
+def output_debug_handles(
+    graph_module: torch.fx.GraphModule,
+) -> list:
+    """Per delegate output, the debug handle(s) of the node that produces it.
+
+    One entry per argument of the partition's output node, in output order
+    (the order the delegate returns them). An entry is ``None`` when the output
+    is not produced by a ``call_function`` with a debug handle (e.g. an input
+    returned as is); such an output is attributed to the whole partition.
+    """
+    out_node = next(
+        (n for n in graph_module.graph.nodes if getattr(n, "op", None) == "output"),
+        None,
+    )
+    if out_node is None:  # not a real FX graph (e.g. a test stub): no outputs
+        return []
+    args = out_node.args[0]
+    if not isinstance(args, (list, tuple)):
+        args = (args,)
+    result = []
+    for a in args:
+        h = getattr(a, "meta", {}).get("debug_handle") if a is not None else None
+        if getattr(a, "op", None) == "call_function" and isinstance(h, int):
+            result.append((h,))
+        elif getattr(a, "op", None) == "call_function" and isinstance(h, (list, tuple)):
+            result.append(tuple(x for x in h if isinstance(x, int)) or None)
+        else:
+            result.append(None)
+    return result
+
+
 def build_debug_handle_map(
     handles: Sequence[int],
     kernel_ids: Iterable[str] = (),
     kernel_handles: Optional[Dict[str, Sequence[int]]] = None,
+    output_handles: Sequence[Optional[Sequence[int]]] = (),
 ) -> Optional[Dict[str, Tuple[int, ...]]]:
     """Build the delegate's ``debug_handle_map`` (string keys only).
 
-    Every phase id and every id in ``kernel_ids`` gets an entry. A kernel maps
+    Every phase id, every id in ``kernel_ids`` and ``out0`` .. ``out{n-1}`` for
+    the ``n = len(output_handles)`` delegate outputs get an entry. A kernel maps
     to ``kernel_handles[kid]`` when given (fine attribution), else to all of
-    ``handles`` (coarse attribution). Returns ``None`` when the partition has no
-    debug handles at all -- ExecuTorch then records no delegate map, exactly as
-    before this was added.
+    ``handles`` (coarse attribution). Output ``j`` maps to
+    ``output_handles[j]`` (its producing node, see
+    :func:`output_debug_handles`), or to the whole partition when that is
+    ``None`` or outside the partition.
+    Returns ``None`` when the partition has no debug handles at all --
+    ExecuTorch then records no delegate map, exactly as before this was added.
     """
     all_handles = tuple(sorted(set(handles)))
     if not all_handles:
@@ -107,6 +160,12 @@ def build_debug_handle_map(
             raise ValueError(f"duplicate delegate debug id {kid!r}")
         fine = tuple(sorted(set(kernel_handles.get(kid, ())) & set(all_handles)))
         out[kid] = fine or all_handles
+    for j, oh in enumerate(output_handles):
+        oid = output_debug_id(j)
+        if oid in out:
+            raise ValueError(f"duplicate delegate debug id {oid!r}")
+        fine = tuple(sorted(set(oh or ()) & set(all_handles)))
+        out[oid] = fine or all_handles
     return out
 
 
@@ -198,14 +257,148 @@ def add_etrecord_arg(ap) -> None:
     )
 
 
-def save_etrecord(et_program, path: "str | os.PathLike") -> None:
+def save_etrecord(
+    et_program, path: "str | os.PathLike", inputs: Optional[Sequence] = None
+) -> None:
     """Write the ETRecord of an ``ExecutorchProgramManager`` to ``path``.
 
     The program must come from ``to_edge(..., generate_etrecord=True)`` followed
     by ``to_backend`` / ``to_executorch``; ExecuTorch carries the record through
     both and adds the lowered program and its delegate debug maps.
+
+    ``inputs`` are the forward inputs the run will use (the exporter's example
+    inputs). They are recorded as the ETRecord's representative inputs, which
+    ``Inspector.calculate_numeric_gap`` replays on the CPU to get the reference
+    it compares the device outputs with. Without them the gap cannot be
+    computed. The comparison is only meaningful when the runner feeds exactly
+    these inputs: a single-case run of a static export. A bucketed export's
+    manifest cases use other shapes, so their gaps are not comparable.
     """
     parent = os.path.dirname(os.fspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    et_program.get_etrecord().save(os.fspath(path))
+    rec = et_program.get_etrecord()
+    if inputs is not None:
+        rec.update_representative_inputs([tuple(inputs)])
+    rec.save(os.fspath(path))
+
+
+def _gap_inspector(etdump_path, etrecord_path, debug_buffer_path):
+    """An Inspector prepared for ``calculate_numeric_gap`` on a Spyre run.
+
+    ExecuTorch v1.5.1 picks, per group of debug handles, the event with the
+    largest instruction id as the runtime value. The Spyre phase and kernel
+    rows share the delegate's instruction id and handles but carry no data, so
+    one of them can win and the gap fails with ``IndexError``. Keep only the
+    events that carry logged values (the delegate's ``out{j}`` and CPU ops'
+    outputs); the profiling rows are irrelevant to the numeric comparison.
+    """
+    if not os.path.exists(os.fspath(debug_buffer_path)):
+        raise FileNotFoundError(
+            f"{debug_buffer_path}: no debug buffer. Run the runner with "
+            "--etdump_path ... --debug_level outputs"
+        )
+    insp = inspect_run(etdump_path, etrecord_path, debug_buffer_path, print_table=False)
+    for block in insp.event_blocks:
+        block.events = [e for e in block.events if e.debug_data]
+        # Each out{j} event holds exactly one of the delegate's outputs. The
+        # Inspector otherwise takes the delegate's full output count from the
+        # program and indexes past the single logged value.
+        for e in block.events:
+            if (e.delegate_debug_identifier or "").startswith("out"):
+                e.num_outputs = 1
+    if not any(block.events for block in insp.event_blocks):
+        raise ValueError(
+            f"{etdump_path}: no logged outputs. Run the runner with "
+            "--debug_level outputs (a devtools build, see docs/devtools.md)"
+        )
+    return insp
+
+
+def _shape_safe(comparator_cls_or_obj):
+    """Wrap an ExecuTorch numerical comparator so a shape mismatch gives NaN.
+
+    A delegate output can be a fragment of one source op: when ``to_edge``
+    decomposes an op (e.g. ``linear`` into ``permute`` / ``view`` / ``mm``)
+    and only part of it is delegated, the delegate's output carries the op's
+    debug handle but holds an intermediate shape, and the op's real result is
+    computed later on the CPU. There is no AOT value to compare it with, so
+    the row reports ``nan`` instead of failing the whole comparison. Equal
+    element counts with different shapes (e.g. a dropped leading 1) are
+    compared after a reshape.
+    """
+    from executorch.devtools.inspector._inspector_utils import (
+        convert_to_float_tensor,
+    )
+    from executorch.devtools.inspector.numerical_comparator.numerical_comparator_base import (
+        NumericalComparatorBase,
+    )
+
+    base = comparator_cls_or_obj
+
+    class _ShapeSafe(NumericalComparatorBase):
+        def element_compare(self, a, b) -> float:
+            ta, tb = convert_to_float_tensor(a), convert_to_float_tensor(b)
+            if ta.numel() != tb.numel():
+                return float("nan")
+            return base.element_compare(ta, tb.reshape(ta.shape))
+
+    return _ShapeSafe()
+
+
+def _builtin_comparator(distance: str):
+    from executorch.devtools.inspector.numerical_comparator.l1_numerical_comparator import (
+        L1Comparator,
+    )
+    from executorch.devtools.inspector.numerical_comparator.mse_numerical_comparator import (
+        MSEComparator,
+    )
+    from executorch.devtools.inspector.numerical_comparator.snr_numerical_comparator import (
+        SNRComparator,
+    )
+
+    table = {"L1": L1Comparator, "MSE": MSEComparator, "SNR": SNRComparator}
+    key = distance.strip().upper()
+    if key not in table:
+        raise ValueError(f"unsupported distance {distance!r}; use L1, MSE or SNR")
+    return table[key]()
+
+
+def numeric_gap(
+    etdump_path: "str | os.PathLike",
+    etrecord_path: "str | os.PathLike",
+    debug_buffer_path: "str | os.PathLike",
+    distance: str = "L1",
+):
+    """Device-vs-reference numeric gap of a Spyre run, as a DataFrame.
+
+    Needs a run with ``--debug_level outputs`` (or ``intermediates``), its debug
+    buffer, and an ETRecord saved with ``inputs`` (see :func:`save_etrecord`).
+    ``distance`` is one of ExecuTorch's ``"L1"``, ``"MSE"``, ``"SNR"``. Each row
+    pairs a delegate output (``out{j}``) or a CPU-fallback op's output with the
+    AOT value of the source op that produces it. A ``nan`` gap marks a delegate
+    output that is only part of a decomposed source op (see
+    :func:`_shape_safe`); it has no AOT counterpart.
+    """
+    insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
+    return insp.calculate_numeric_gap(_shape_safe(_builtin_comparator(distance)))
+
+
+def max_abs_error(
+    etdump_path: "str | os.PathLike",
+    etrecord_path: "str | os.PathLike",
+    debug_buffer_path: "str | os.PathLike",
+):
+    """Per-row max absolute error (the runners' ``max_abs_err``) of a run.
+
+    Same rows as :func:`numeric_gap`, with a max-abs comparator, so each number
+    can be compared directly with the runner's own MATCH line.
+    """
+
+    class _MaxAbs:
+        @staticmethod
+        def element_compare(a, b) -> float:
+            return (a - b).abs().max().item()
+
+    insp = _gap_inspector(etdump_path, etrecord_path, debug_buffer_path)
+    return insp.calculate_numeric_gap(_shape_safe(_MaxAbs()))
