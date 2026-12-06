@@ -814,3 +814,57 @@ def test_checker_no_kernel_rows_mode(
     etdp = _write_run(tmp_path, instr, [(0, ["b0/k0", "b0/k1"])])
     assert chk.main(["x", "--no-kernel-rows", str(pte), str(etdp), str(rec)]) == 1
     capsys.readouterr()
+
+
+# --- #13: examples/mlp/inspect_mlp.py ---------------------------------------------
+
+
+def _load_inspect_mlp():
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(devtools.__file__).resolve().parents[3]
+        / "examples"
+        / "mlp"
+        / "inspect_mlp.py"
+    )
+    spec = importlib.util.spec_from_file_location("inspect_mlp", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_inspect_mlp_reports_phases_and_gap(
+    tmp_path, stub_preprocess_with_map, monkeypatch, capsys
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    etdp, rec, buf, _ = _gap_fixture(tmp_path, offset=0.0625)
+    # the example's file names
+    etdp.rename(tmp_path / "mlp.etdp")
+    rec.rename(tmp_path / "mlp.etrecord")
+    buf.rename(tmp_path / "mlp.etdp.debug.bin")
+    rc = _load_inspect_mlp().main(["inspect_mlp.py", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert (
+        "Spyre phase rows: ['h2d', 'alloc', 'launch_submit', 'device_sync', 'd2h']"
+        in out
+    )
+    assert "['out0'] <- ['linear_1']: 0.062500" in out
+    assert out.rstrip().endswith("OK")
+
+
+def test_inspect_mlp_fails_without_phase_rows(
+    tmp_path, stub_preprocess_with_map, monkeypatch, capsys
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    et = _lower()
+    devtools.save_etrecord(et, tmp_path / "mlp.etrecord")
+    (instr,) = et.delegate_map["forward"]
+    # an ETDump from a run without the in-delegate events (only k0)
+    (tmp_path / "mlp.etdp").write_bytes(_synthetic_etdump(instr, ["k0"]))
+    rc = _load_inspect_mlp().main(["inspect_mlp.py", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "MISSING phase rows" in out

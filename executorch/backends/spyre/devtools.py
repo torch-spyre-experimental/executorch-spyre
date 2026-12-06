@@ -242,7 +242,11 @@ def inspect_run(
         enable_module_hierarchy=False,
     )
     if print_table:
-        insp.print_data_tabular(include_delegate_debug_data=True)
+        import sys
+
+        # Pass the current stdout explicitly: ExecuTorch's default binds the
+        # sys.stdout of import time, which is stale once stdout is redirected.
+        insp.print_data_tabular(file=sys.stdout, include_delegate_debug_data=True)
     return insp
 
 

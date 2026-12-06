@@ -1,0 +1,44 @@
+# Canonical pod spec for the devtools device checks (scripts/devtools/pod/).
+#
+# A bare **sleep pod**, not a Job: the checks are copied in and exec'd
+# separately (run_checks.sh), so they can be rerun without redeploying this
+# YAML. No PVC: everything lives under /tmp/work and is gone when the pod is
+# deleted. FLEX_DEVICE=PF + FLEX_COMPUTE=SENTIENT select the real device; MOCK
+# produces plausible-looking but meaningless ETDumps.
+#
+# Usually applied by prep.sh. To retarget, change metadata.name / namespace and
+# pass matching POD= / NS= to prep.sh.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: spyre-devtools-checks
+  namespace: spyre-test1
+  labels: {app: spyre-devtools-checks, termination-mode: manual}
+spec:
+  restartPolicy: Never
+  schedulerName: spyre-scheduler
+  imagePullSecrets: [{name: icr-pullsecret}]
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: exp
+      image: icr.io/ai_sw_accel/2.0/torch-spyre:amd64
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "14400"]          # 4 h backstop; delete the pod when done
+      env:
+        - {name: FLEX_COMPUTE, value: SENTIENT}
+        - {name: FLEX_DEVICE,  value: PF}
+        - {name: AIU_SETUP_MULTI_AIU, value: "1"}
+        - {name: HOME,           value: /tmp/work}
+        - {name: XDG_CACHE_HOME, value: /tmp/work/.cache}
+      resources:
+        requests: {ibm.com/spyre_pf: "1"}
+        limits:   {ibm.com/spyre_pf: "1"}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      volumeMounts:
+        - {mountPath: /dev/shm, name: dev-shm}
+  volumes:
+    - name: dev-shm
+      emptyDir: {medium: Memory, sizeLimit: 64Gi}

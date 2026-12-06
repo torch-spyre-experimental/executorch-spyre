@@ -204,6 +204,16 @@ insp = inspect_run("out/lin/lin.etdp", "out/lin/lin.etrecord")
 (`spyre_delegate_metadata_parser`) and prints the table. The same parser can
 be passed to `Inspector(..., delegate_metadata_parser=...)` directly.
 
+## Example and device checks
+
+- [`examples/mlp/devtools_demo.sh`](../examples/mlp/devtools_demo.sh) does export → run → inspect on
+  the MLP in one command on a pod. It prints the Inspector table with the Spyre phase rows and
+  the numeric gap.
+- [`examples/notebooks/02_run_on_device.ipynb`](../examples/notebooks/02_run_on_device.ipynb) has an
+  optional devtools section (§4) that does the same for the matmul.
+- [`scripts/devtools/pod/`](../scripts/devtools/pod/README.md) reruns the M2–M4 device checks on a
+  fresh pod: `prep.sh` from the laptop, then `run_checks.sh` in the pod.
+
 ## See also
 
 - [setup_pod.md](setup_pod.md): pod environment.
