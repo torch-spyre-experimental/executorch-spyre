@@ -137,6 +137,21 @@ synced inside it) and `device_sync` drops to almost nothing.
 The existing `EXECUTORCH_SPYRE_PROFILE=1` log lines are unchanged and
 independent of the ETDump.
 
+**Checking kernel rows.** `scripts/devtools/check_kernel_events.py PTE ETDUMP
+ETRECORD` compares a sync-each-kernel run with the kernel ids in the `.pte`'s
+payload headers. For every forward it checks that the selected bucket's kernel
+rows appear exactly once, in launch order, and that the `bucket` in the phase
+metadata is the bucket that ran. It also reports any delegate row that does
+not resolve to source ops. With `--no-kernel-rows` it checks a default run
+instead, which must log no kernel rows.
+
+`scripts/devtools/export_multikernel.py` exports `fc2(cumsum(fc1(x)))` as one
+delegate (`--buckets 1,4` for a bucketed variant). In fallbacklist mode it
+compiles to two kernels, but the current runtime rejects that payload: the
+intermediate between the kernels is not device-resident ("host round-trip
+edge"). It shows the multi-kernel header ids (`k0`, `k1`), but until the
+runtime supports such edges it cannot run on a device.
+
 ### Delegate outputs and the numeric gap
 
 With `--debug_level outputs` (or `intermediates`) the delegate logs each output
