@@ -206,10 +206,13 @@ for m in linear mixed bucketed; do
   GATE=$(echo "$BUN" | grep -o "gate=[a-z]*" | cut -d= -f2)
   if [ -n "$MAN" ] && [ "$MAN" = "$GATE" ]; then
     check eval.bundled.$m PASS "manifest=$MAN $BUN"
-  elif [ "$m" = bucketed ] && grep -aq "Tensor size mismatch" "$D/bundled_run.log"; then
+  elif [ "$m" = bucketed ] && [ "$MAN" = pass ] \
+       && grep -aq "^BUNDLED\[$(( $(grep -c '^case ' "$D/manifest.txt") - 1 ))\]: gate=pass" "$D/bundled_run.log"; then
     # Known: verify_method_outputs compares the full planned (largest-bucket)
-    # output; smaller buckets fill only its front (see bundled_util.h).
-    check eval.bundled.$m PASS "known limitation: bundled size mismatch on smaller buckets; manifest=$MAN $BUN"
+    # output, so only the largest bucket (the last case) can pass; smaller
+    # buckets fill only its front (see bundled_util.h). PASS when the largest
+    # bucket agrees with the manifest.
+    check eval.bundled.$m PASS "known limitation: only the largest bucket is comparable; manifest=$MAN $BUN"
   else
     check eval.bundled.$m FAIL "manifest=${MAN:-?} ${BUN:-no BUNDLED line, see $D/bundled_run.log}"
   fi

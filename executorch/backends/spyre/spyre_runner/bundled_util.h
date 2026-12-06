@@ -28,8 +28,9 @@
 // Known limitation: verify_method_outputs compares the full planned output
 // shape. A bucketed (v3) delegate writes a smaller bucket's result into the
 // front of the largest-bucket buffer, so every case except the largest bucket
-// fails with "Tensor size mismatch" even when the values are right. The
-// manifest gate compares only the logical prefix and is unaffected.
+// fails ("Method's output data mismatched the expected one") even when the
+// values are right. The manifest gate compares only the logical prefix and is
+// unaffected.
 //
 // Needs an ExecuTorch install built with EXECUTORCH_ENABLE_BUNDLE_IO (the
 // SPYRE_DEVTOOLS=1 build), which provides libbundled_program.a. ExecuTorch
