@@ -157,6 +157,16 @@ if(EXECUTORCH_SPYRE_DEVTOOLS)
   message(STATUS "Spyre runners: devtools (ETDump) enabled "
                  "(etdump headers from ${EXECUTORCH_ROOT}/devtools)")
   list(APPEND _spyre_runner_libs etdump flatccrt)
+  # --bundled (spyre_coverage_runner): the devtools build sets
+  # EXECUTORCH_ENABLE_BUNDLE_IO, which installs bundled_program.
+  if(TARGET bundled_program)
+    list(APPEND _spyre_runner_libs bundled_program)
+  else()
+    message(FATAL_ERROR
+      "EXECUTORCH_SPYRE_DEVTOOLS=ON but the ExecuTorch install has no "
+      "bundled_program target; rebuild it with -DEXECUTORCH_ENABLE_BUNDLE_IO=ON "
+      "(scripts/build_device_runtime.sh: SPYRE_DEVTOOLS=1).")
+  endif()
 endif()
 
 # BUILD_RPATH: the lib dirs of the Spyre stack the runner was configured against
