@@ -24,6 +24,7 @@ WORK=${WORK:-/tmp/work}
 REPO=${REPO:-$WORK/es}
 OUT=$WORK/checks
 FAILED=0
+trap '[ -n "${DONE:-}" ] || echo "=== checks EXIT aborted ==="' EXIT
 check() { # name status detail
   echo "CHECK $1: $2 ${3:-}"
   [ "$2" = PASS ] || FAILED=$((FAILED + 1))
@@ -33,7 +34,10 @@ check() { # name status detail
 # ibm-aiu-setup.sh hangs in a non-login shell unless pybind11_DIR is preset;
 # it must still be sourced (device discovery / topology).
 export pybind11_DIR=$(find /usr/local/lib/python3.12 -maxdepth 3 -name pybind11 2>/dev/null | head -1)
+# It also reads unset variables, so `set -u` would kill this shell silently.
+set +u
 source /etc/profile.d/ibm-aiu-setup.sh >/dev/null 2>&1
+set -u
 export FLEX_DEVICE=PF FLEX_COMPUTE=SENTIENT HOME=$WORK XDG_CACHE_HOME=$WORK/.cache
 export PYTHONUTF8=1 LANG=C.UTF-8 LC_ALL=C.UTF-8
 mkdir -p "$XDG_CACHE_HOME" "$OUT"
@@ -45,7 +49,7 @@ OVL=$WORK/aot-overlay
 export PATH="$VENV/bin:$PATH"
 export PYTHONPATH="$OVL:$SP:/home/senuser/torch-spyre:$REPO:${PYTHONPATH:-}"
 export EXECUTORCH_SPYRE_PARTITION_MODE=allowlist
-cd "$REPO" || { check setup FAIL "no repo at $REPO"; echo "=== checks EXIT 1 ==="; exit 1; }
+cd "$REPO" || { check setup FAIL "no repo at $REPO"; DONE=1; echo "=== checks EXIT 1 ==="; exit 1; }
 "$PY" -c "import torch; print('torch', torch.__version__)"
 
 # ExecuTorch AOT overlay: the image has no executorch. --no-deps keeps the
@@ -75,7 +79,7 @@ if grep -aq "DEVICE RUNTIME READY.*SPYRE_DEVTOOLS=1" "$OUT/build.log" 2>/dev/nul
   check setup.build PASS "$RUN_BUILD"
 else
   check setup.build FAIL "see $OUT/build.log"
-  echo "=== checks EXIT $FAILED ==="; exit "$FAILED"
+  DONE=1; echo "=== checks EXIT $FAILED ==="; exit "$FAILED"
 fi
 R=$RUN_BUILD/spyre_coverage_runner
 
@@ -189,5 +193,6 @@ else
   check example.devtools_demo FAIL "see $OUT/example.log"
 fi
 
+DONE=1
 echo "=== checks EXIT $FAILED ==="
 exit "$FAILED"
