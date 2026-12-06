@@ -22,8 +22,14 @@
 //                                 two verdicts are about the same rule
 //   default  atol=0.01 rtol=0.01  ExecuTorch's executor_runner defaults
 //
-// Output, per case i: "BUNDLED[i]: max_abs=... gate=pass|fail
-// default=pass|fail" then "BUNDLED: gate=... default=..." over all cases.
+// Output, per case i: "BUNDLED[i]: gate=pass|fail default=pass|fail", then
+// "BUNDLED: cases=N gate=... default=..." over all cases.
+//
+// Known limitation: verify_method_outputs compares the full planned output
+// shape. A bucketed (v3) delegate writes a smaller bucket's result into the
+// front of the largest-bucket buffer, so every case except the largest bucket
+// fails with "Tensor size mismatch" even when the values are right. The
+// manifest gate compares only the logical prefix and is unaffected.
 //
 // Needs an ExecuTorch install built with EXECUTORCH_ENABLE_BUNDLE_IO (the
 // SPYRE_DEVTOOLS=1 build), which provides libbundled_program.a. ExecuTorch
@@ -121,21 +127,16 @@ inline BundledVerdicts run_bundled(const std::string& bpte_path,
       ++v.n_cases;
       continue;
     }
-    const bp::ErrorStats st =
-        bp::compute_method_output_error_stats(method, data, i);
+    // compute_method_output_error_stats is not used: in ExecuTorch v1.5.1 it
+    // reads every output as fp32, so on fp16 outputs (all Spyre outputs) it
+    // reports garbage max/mean (upstream fix: pytorch/executorch#22018, after
+    // v1.5.1). verify_method_outputs is dtype-aware and is what decides.
     const bool gate = bp::verify_method_outputs(method, data, i, kGateRtol,
                                                 kGateAtol) == Error::Ok;
     const bool dflt = bp::verify_method_outputs(method, data, i, kDefaultRtol,
                                                 kDefaultAtol) == Error::Ok;
-    if (st.status == Error::Ok) {
-      std::printf(
-          "BUNDLED[%zu]: max_abs=%.6f mean_abs=%.6f gate=%s default=%s\n", i,
-          st.max_abs_error, st.mean_abs_error, gate ? "pass" : "fail",
-          dflt ? "pass" : "fail");
-    } else {
-      std::printf("BUNDLED[%zu]: max_abs=? gate=%s default=%s\n", i,
-                  gate ? "pass" : "fail", dflt ? "pass" : "fail");
-    }
+    std::printf("BUNDLED[%zu]: gate=%s default=%s\n", i, gate ? "pass" : "fail",
+                dflt ? "pass" : "fail");
     v.all_gate = v.all_gate && gate;
     v.all_default = v.all_default && dflt;
     ++v.n_cases;
