@@ -655,3 +655,162 @@ def test_shape_safe_comparator_marks_fragments_nan():
     assert math.isnan(l1.element_compare(torch.ones(1, 16, 256), torch.zeros(16, 64)))
     with pytest.raises(ValueError, match="unsupported distance"):
         devtools._builtin_comparator("cosine")
+
+
+# --- #12: kernel-event checker (scripts/devtools/check_kernel_events.py) ----------
+
+
+def _load_checker():
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(devtools.__file__).resolve().parents[3]
+        / "scripts"
+        / "devtools"
+        / "check_kernel_events.py"
+    )
+    spec = importlib.util.spec_from_file_location("check_kernel_events", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def stub_bucketed_two_kernel(monkeypatch):
+    """A v3 payload with two buckets of two kernels each, real debug map."""
+
+    def preprocess(edge_program, compile_specs):
+        gm = edge_program.graph_module
+        ids = [kernel_debug_id(k, b) for b in range(2) for k in range(2)]
+        header = {
+            "version": 3,
+            "backend": "SpyreBackend",
+            "n_inputs": 1,
+            "n_outputs": 1,
+            "dynamic_input_dims": [[0, 0]],
+            "buckets": [
+                {
+                    "shape_key": [key],
+                    "subdir_prefix": f"bucket{b}",
+                    "kernels": [
+                        {
+                            "subdir": f"spyreCodeDir_{k}",
+                            "debug_id": kernel_debug_id(k, b),
+                            "launch_layout": [{"role": "output", "index": 0}],
+                        }
+                        for k in range(2)
+                    ],
+                }
+                for b, key in enumerate((1, 4))
+            ],
+        }
+        raw = json.dumps(header).encode()
+        return PreprocessResult(
+            processed_bytes=struct.pack("<I", len(raw)) + raw,
+            debug_handle_map=build_debug_handle_map(
+                partition_debug_handles(gm),
+                ids,
+                output_handles=output_debug_handles(gm),
+            ),
+        )
+
+    monkeypatch.setattr(SpyreBackend, "preprocess", staticmethod(preprocess))
+
+
+def _write_run(tmp_path, instr_id, forwards):
+    """ETDump with one Execute block; ``forwards`` = [(bucket, [kernel ids])]."""
+    from executorch.devtools.etdump import schema_flatcc as sc
+    from executorch.devtools.etdump.serialize import serialize_to_etdump_flatcc
+
+    def prof(did, t, md=b""):
+        return sc.Event(
+            profile_event=sc.ProfileEvent(
+                name="",
+                chain_index=0,
+                instruction_id=instr_id,
+                delegate_debug_id_int=-1,
+                delegate_debug_id_str=did,
+                delegate_debug_metadata=md,
+                start_time=t,
+                end_time=t + 1,
+            ),
+            allocation_event=None,
+            debug_event=None,
+        )
+
+    events, t = [], 0
+    for bucket, kernels in forwards:
+        events.append(prof("h2d", t, f"bucket={bucket};n_h2d=1".encode()))
+        events.append(prof("alloc", t + 1))
+        events += [prof(k, t + 2 + i) for i, k in enumerate(kernels)]
+        events.append(
+            prof("launch_submit", t + 9, f"bucket={bucket};n_kernels=2".encode())
+        )
+        events += [prof("device_sync", t + 10), prof("d2h", t + 11)]
+        t += 20
+    run = sc.RunData(
+        name="Execute", bundled_input_index=-1, allocators=[], events=events
+    )
+    blob = serialize_to_etdump_flatcc(sc.ETDumpFlatCC(version=0, run_data=[run]))
+    p = tmp_path / "run.etdp"
+    p.write_bytes(struct.pack("<I", len(blob)) + blob)
+    return p
+
+
+def _lowered_bucketed(tmp_path):
+    et = _lower()
+    pte = tmp_path / "m.pte"
+    pte.write_bytes(et.buffer)
+    rec = tmp_path / "m.etrecord"
+    devtools.save_etrecord(et, rec)
+    (instr,) = et.delegate_map["forward"]
+    return pte, rec, instr
+
+
+def test_checker_passes_for_ordered_bucketed_kernels(
+    tmp_path, stub_bucketed_two_kernel, monkeypatch, capsys
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    pte, rec, instr = _lowered_bucketed(tmp_path)
+    etdp = _write_run(
+        tmp_path, instr, [(0, ["b0/k0", "b0/k1"]), (1, ["b1/k0", "b1/k1"])]
+    )
+    rc = _load_checker().main(["x", str(pte), str(etdp), str(rec)])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "buckets used=[0, 1]" in out and "PASS" in out
+
+
+@pytest.mark.parametrize(
+    "forwards",
+    [
+        [(0, ["b0/k1", "b0/k0"])],  # wrong order
+        [(1, ["b0/k0", "b0/k1"])],  # ids of a different bucket
+        [(0, ["b0/k0"])],  # a kernel missing
+    ],
+)
+def test_checker_flags_wrong_kernel_rows(
+    tmp_path, stub_bucketed_two_kernel, monkeypatch, capsys, forwards
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    pte, rec, instr = _lowered_bucketed(tmp_path)
+    etdp = _write_run(tmp_path, instr, forwards)
+    rc = _load_checker().main(["x", str(pte), str(etdp), str(rec)])
+    assert rc == 1
+    assert "FAIL" in capsys.readouterr().out
+
+
+def test_checker_no_kernel_rows_mode(
+    tmp_path, stub_bucketed_two_kernel, monkeypatch, capsys
+):
+    monkeypatch.setenv("EXECUTORCH_SPYRE_PARTITION_MODE", "allowlist")
+    pte, rec, instr = _lowered_bucketed(tmp_path)
+    chk = _load_checker()
+    # A default run logs phases but no kernel rows: PASS with --no-kernel-rows ...
+    etdp = _write_run(tmp_path, instr, [(0, []), (1, [])])
+    assert chk.main(["x", "--no-kernel-rows", str(pte), str(etdp), str(rec)]) == 0
+    # ... and FAIL if kernel rows show up anyway.
+    etdp = _write_run(tmp_path, instr, [(0, ["b0/k0", "b0/k1"])])
+    assert chk.main(["x", "--no-kernel-rows", str(pte), str(etdp), str(rec)]) == 1
+    capsys.readouterr()
