@@ -14,10 +14,13 @@
 #           bucketed ids b{b}/k{k} with matching bucket metadata
 #   M4      --debug_level outputs: numeric gap per delegate output equals the
 #           runner's max_abs_err on a single-delegate model
+#   M6b     SPYRE_AIUPTI=1 only: EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS=1 runs give
+#           one source=device kernel row per kernel, checked like M3
 #   example examples/mlp/devtools_demo.sh end to end
 #
 # Env: REPO (default /tmp/work/es), WORK (default /tmp/work),
-#      SKIP_BUILD=1 to reuse an existing devtools runner as is.
+#      SKIP_BUILD=1 to reuse an existing devtools runner as is,
+#      SPYRE_AIUPTI=1 to build and check the device-timestamp collector.
 set -uo pipefail
 
 WORK=${WORK:-/tmp/work}
@@ -71,7 +74,7 @@ fi
 
 RUN_BUILD=$WORK/build-spyre
 if [ "${SKIP_BUILD:-0}" != 1 ] || [ ! -x "$RUN_BUILD/spyre_coverage_runner" ]; then
-  SPYRE_DEVTOOLS=1 VENV=$VENV REPO=$REPO ET_SRC=$WORK/src/executorch \
+  SPYRE_DEVTOOLS=1 SPYRE_AIUPTI=${SPYRE_AIUPTI:-0} VENV=$VENV REPO=$REPO ET_SRC=$WORK/src/executorch \
     ET_INSTALL=$WORK/et-install RUN_BUILD=$RUN_BUILD HOME_DIR=$WORK \
     bash scripts/build_device_runtime.sh > "$OUT/build.log" 2>&1
 fi
@@ -163,6 +166,35 @@ if grep -q "^PASS" "$D/chk_sync.log" && grep -q "buckets used=\[0, 1\]" "$D/chk_
   check M3.buckets PASS "$(grep -a 'buckets used' "$D/chk_sync.log" | head -1 | sed 's/^ *//')"
 else
   check M3.buckets FAIL "$(tail -4 "$D/chk_sync.log" | tr '\n' ' ')"
+fi
+
+# ---- M6b: device-side kernel timestamps (SPYRE_AIUPTI=1 builds only) -----------
+# The same kernel rows as sync-each-kernel, from libaiupti instead of a sync per
+# kernel: check_kernel_events.py must pass unchanged, every kernel row must say
+# source=device, and the runner's own MATCH gate must still pass.
+if [ "${SPYRE_AIUPTI:-0}" = 1 ]; then
+  for m in mixed bucketed; do
+    D=$OUT/$m; P=$(ls "$D"/*.pte | head -1)
+    EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS=1 "$R" --etdump_path "$D/dts.etdp" "$D" > "$D/dts.log" 2>&1
+    "$PY" "${CHK[@]}" "$P" "$D/dts.etdp" "$D/m.etrecord" > "$D/chk_dts.log" 2>&1
+    SRC=$(inspect_py "$D/dts.etdp" <<'PY'
+import sys
+from executorch.devtools.etdump.serialize import deserialize_from_etdump_flatcc
+dump = deserialize_from_etdump_flatcc(open(sys.argv[1], "rb").read())
+md = [bytes(e.profile_event.delegate_debug_metadata or b"").decode()
+      for rd in dump.run_data if rd.name == "Execute" for e in rd.events or []
+      if e.profile_event and e.profile_event.delegate_debug_id_str
+      and e.profile_event.delegate_debug_id_str.split("/")[-1].startswith("k")]
+print(f"kernel_rows={len(md)} device={sum(m == 'source=device' for m in md)}")
+PY
+)
+    if grep -q "^PASS" "$D/chk_dts.log" && ! grep -aq "MATCH.*fail" "$D/dts.log" \
+       && echo "$SRC" | grep -Eq "kernel_rows=([1-9][0-9]*) device=\1$"; then
+      check "M6b.device_ts.$m" PASS "$SRC"
+    else
+      check "M6b.device_ts.$m" FAIL "$SRC $(grep -a 'device kernel times\|unavailable' "$D/dts.log" | head -1) $(tail -2 "$D/chk_dts.log" | tr '\n' ' ')"
+    fi
+  done
 fi
 
 # ---- M4: delegate outputs + numeric gap ---------------------------------------

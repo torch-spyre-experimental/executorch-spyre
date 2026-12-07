@@ -286,6 +286,36 @@ target_link_libraries(
          -L${SPYRE_COMMS_DIR}/lib
          flex)
 
+# Device-side kernel timestamps from libaiupti (devtools M6b, issue #20).
+# Opt-in at build time; at run time the collector also needs
+# EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS=1 and an attached event tracer. The
+# libaiupti linked is the one torch-spyre's _C.so resolves (found by ldd
+# above), so the process never loads two copies.
+option(EXECUTORCH_SPYRE_AIUPTI
+       "Collect device-side kernel timestamps from libaiupti" OFF)
+if(EXECUTORCH_SPYRE_AIUPTI)
+  if(NOT _aiupti_dir)
+    message(FATAL_ERROR
+      "EXECUTORCH_SPYRE_AIUPTI=ON but `ldd ${TORCH_SPYRE_C_SO}` resolves no "
+      "libaiupti.so. Use a torch-spyre built with USE_SPYRE_PROFILER=1, or "
+      "configure without -DEXECUTORCH_SPYRE_AIUPTI=ON.")
+  endif()
+  find_path(SPYRE_AIUPTI_INCLUDE_DIR libaiupti/aiupti_activity.h
+            HINTS ${SPYRE_RUNTIME_DIR}/include "${_aiupti_dir}/../include"
+            NO_DEFAULT_PATH)
+  if(NOT SPYRE_AIUPTI_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "EXECUTORCH_SPYRE_AIUPTI=ON but libaiupti/aiupti_activity.h was not "
+      "found under ${SPYRE_RUNTIME_DIR}/include or ${_aiupti_dir}/../include. "
+      "Pass -DSPYRE_AIUPTI_INCLUDE_DIR=<dir containing libaiupti/>.")
+  endif()
+  message(STATUS "Spyre stack: libaiupti = ${_aiupti_real}")
+  message(STATUS "Spyre stack: SPYRE_AIUPTI_INCLUDE_DIR = ${SPYRE_AIUPTI_INCLUDE_DIR}")
+  target_compile_definitions(spyre_backend PRIVATE SPYRE_HAS_AIUPTI)
+  target_include_directories(spyre_backend PRIVATE ${SPYRE_AIUPTI_INCLUDE_DIR})
+  target_link_libraries(spyre_backend PUBLIC "${_aiupti_real}")
+endif()
+
 # The register_backend() global ctor must survive dead-code stripping when this
 # static lib is linked into an executable. ExecuTorch ships this helper for
 # exactly that (applies --whole-archive / -force_load around the target).
@@ -364,6 +394,16 @@ if(EXECUTORCH_BUILD_SPYRE_TESTS)
                              PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(spyre_devtools_args_test PRIVATE GTest::gtest_main)
   gtest_discover_tests(spyre_devtools_args_test)
+
+  # runtime/SpyreDeviceTime.h (device-timestamp clock conversion and record
+  # mapping, issue #20) is dependency-free as well.
+  add_executable(spyre_device_time_test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/test/SpyreDeviceTimeTest.cpp)
+  target_compile_features(spyre_device_time_test PRIVATE cxx_std_20)
+  target_include_directories(spyre_device_time_test
+                             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(spyre_device_time_test PRIVATE GTest::gtest_main)
+  gtest_discover_tests(spyre_device_time_test)
 
   # runtime/SpyreTracing.h (the delegate's devtools events) against a fake
   # EventTracer. Unlike the tests above it needs ExecuTorch's runtime headers
