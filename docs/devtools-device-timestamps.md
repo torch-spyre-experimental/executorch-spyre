@@ -130,6 +130,23 @@ conversion and record-to-kernel mapping, host-tested), wired into `SpyreBackend:
 - **Rows match sync-each-kernel structurally.** `check_kernel_events.py` passes unchanged on the
   mixed (two delegates) and bucketed (two buckets) models, every kernel row is marked
   `source=device`, and the runner's own MATCH gate passes.
-- **Device times are short** next to the host-timed rows (a few microseconds against tens on
-  these tiny kernels), because the host-timed rows include launch and sync overhead. Not compared
-  at scale; a larger-kernel comparison with `torch.profiler` is still open.
+- **Agreement with `torch.profiler`** (`scripts/devtools/compare_device_ts.sh`, one pod, 2026-12-07).
+  `Linear(n, 64)` fp16 on an `[n, n]` input, exported through the delegate and run in its own
+  process (3 runs), against the same op in eager torch-spyre under `torch.profiler` (5 runs, its
+  own process, since the two collectors cannot share one). Median durations in us:
+
+  | n | device (ETDump) | `torch.profiler` | device / profiler |
+  |---|---|---|---|
+  | 256 | 5.8 | 4.5 | 1.29 |
+  | 1024 | 28.6 | 26.5 | 1.08 |
+  | 2048 | 63.5 | 57.3 | 1.11 |
+  | 4096 | 230.4 | 217.2 | 1.06 |
+
+  All rows are calibrated (`source=device` / `timestamp_source=calibrated`) and the runner's MATCH
+  gate passes. The delegate's rows are always longer, by 6-11 % from n = 1024 up and by 1.3 us on
+  the 5 us kernel. The ranges do not overlap at any size (e.g. n = 2048: device 62.2-63.7 us,
+  profiler 57.0-60.2 us), so this is a real difference, not noise. The two paths compile the op
+  separately (delegate vs eager torch-spyre) and only durations were compared; which side
+  accounts for the difference was not investigated. Stated tolerance: device time is within
+  12 % of `torch.profiler` for kernels of 25 us and longer on this model. Single-stick output only: the
+  partitioner keeps a wider output-bound matmul on CPU, so `Linear(n, n)` is not delegated.
