@@ -21,7 +21,7 @@ Status (tracked in issue #2):
 | Per-kernel events (`k0`, `b1/k0`, ...) | Available with `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` (see below) |
 | Delegate outputs in the debug buffer (`--debug_level outputs`) and the numeric gap | Available |
 | Per-kernel intermediates in the debug buffer | Not yet (planned) |
-| Device-side kernel timestamps | Not yet (device timestamps are calibrated; implementation proposed, see [devtools-device-timestamps.md](devtools-device-timestamps.md)) |
+| Device-side kernel timestamps without serializing | Opt-in; verified on a pod for single-kernel delegates (see below) |
 
 ## 1. Export with an ETRecord
 
@@ -133,6 +133,38 @@ serializes submission, so use these numbers to find relative hotspots, not as
 production timings, and do not expect them to add up to a normal
 `device_sync`. In this mode `launch_submit` contains the kernels (each one is
 synced inside it) and `device_sync` drops to almost nothing.
+
+**Device-side kernel times (opt-in).** `EXECUTORCH_SPYRE_SYNC_EACH_KERNEL=1` times each
+kernel from the host and serializes submission. To get the device's own start/end per kernel
+*without* serializing, build with `SPYRE_DEVTOOLS=1 SPYRE_AIUPTI=1` and run with
+`EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS=1` and `--etdump_path`:
+
+```bash
+SPYRE_DEVTOOLS=1 SPYRE_AIUPTI=1 bash scripts/build_device_runtime.sh
+EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS=1 build-spyre/spyre_coverage_runner --etdump_path out/lin/lin.etdp out/lin
+```
+
+The delegate arms libaiupti's kernel-record collection when the `.pte` is loaded. After the one
+device sync of each forward it maps the records onto the kernels in launch order. Rows carry the
+kernel's own id (`k0`, `b1/k0`, ...) and the metadata `source=device`, so
+`check_kernel_events.py` and the Inspector treat them like the other kernel rows. Device times
+are converted onto ExecuTorch's tick clock with one offset measured per forward. `launch_submit`
+and `device_sync` keep their normal, unserialized meaning. Things to know:
+
+- **Not combinable with `torch.profiler` in the same process.** While the collector is armed,
+  starting `torch.profiler` raises `Kineto Profiler on AIU got error ... enableAiuptiActivities`
+  (measured on the pod, see [devtools-device-timestamps.md](devtools-device-timestamps.md)).
+- **One record per kernel, or no row.** Records are mapped only when their count equals the
+  forward's kernel count and none is `timestamps_estimated`. Otherwise no kernel row is logged
+  for that forward, and one `ET_LOG` error line names the reason (`count_mismatch`, `estimated`,
+  `bad_span`), once per reason per process.
+- **Sync-each-kernel wins** when both variables are set: the host-timed rows are logged and the
+  device collector is not used.
+- With the variable unset, or a build without `SPYRE_AIUPTI=1`, behaviour is unchanged. If the
+  variable is set on a build without it, one error line says the build lacks it.
+- **Verified on a pod only for single-kernel delegates** (the mixed and bucketed examples). A
+  multi-kernel delegate cannot run yet (see #12), so the kernel-order mapping is covered by host
+  tests only.
 
 The existing `EXECUTORCH_SPYRE_PROFILE=1` log lines are unchanged and
 independent of the ETDump.

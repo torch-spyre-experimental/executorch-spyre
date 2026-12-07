@@ -1,7 +1,7 @@
 # Device-side kernel timestamps: decision (devtools M6, #14)
 
-**Status:** proposed decision: **option 1 is viable; open an implementation issue, gated on
-two checks that are still open.** Pod probe run on 2026-12-07. Part of epic #2.
+**Status:** decision: **option 1.** Implemented opt-in in the delegate (issue #20); verified on a
+pod for single-kernel delegates. Pod probes run on 2026-12-07. Part of epic #2.
 
 ## Problem
 
@@ -115,3 +115,21 @@ Consequences for #20:
   covered (torch-spyre's `test_kernel_timestamp_after_cpu_dispatch` targets the latter).
 - The `CLOCK_REALTIME` alignment is a containment check inside a 68 ms window, not a
   microsecond-level calibration.
+
+## Implementation (issue #20)
+
+`runtime/SpyreAiuptiCollector.h` (libaiupti calls) and `runtime/SpyreDeviceTime.h` (clock
+conversion and record-to-kernel mapping, host-tested), wired into `SpyreBackend::execute` and
+`init`. Usage and caveats: [devtools.md](devtools.md). Pod findings from building it:
+
+- **Arm the collector at load, not at the first launch.** Armed right before the first
+  `execute()`, the first kernel record of the process was `timestamps_estimated=1` and no kernel
+  row was logged. Armed at `init()` (the `.pte` load), all rows were calibrated. A standalone
+  Python test did not reproduce the estimated first record whether the collector started before
+  or after a warm-up, so the cause is not established; arming early is what was verified to work.
+- **Rows match sync-each-kernel structurally.** `check_kernel_events.py` passes unchanged on the
+  mixed (two delegates) and bucketed (two buckets) models, every kernel row is marked
+  `source=device`, and the runner's own MATCH gate passes.
+- **Device times are short** next to the host-timed rows (a few microseconds against tens on
+  these tiny kernels), because the host-timed rows include launch and sync overhead. Not compared
+  at scale; a larger-kernel comparison with `torch.profiler` is still open.

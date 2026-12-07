@@ -94,6 +94,11 @@ if [ "$SPYRE_DEVTOOLS" = 1 ]; then
                     -DEXECUTORCH_ENABLE_EVENT_TRACER=ON
                     -DEXECUTORCH_ENABLE_BUNDLE_IO=ON)
   RUNNER_DEVTOOLS_ARGS=(-DEXECUTORCH_SPYRE_DEVTOOLS=ON)
+  # SPYRE_AIUPTI=1 (only with SPYRE_DEVTOOLS=1) also builds the libaiupti
+  # device-timestamp collector (issue #20); off unless asked for.
+  if [ "${SPYRE_AIUPTI:-0}" = 1 ]; then
+    RUNNER_DEVTOOLS_ARGS+=(-DEXECUTORCH_SPYRE_AIUPTI=ON)
+  fi
 fi
 
 export HOME=${HOME_DIR:-/work}                 # HOME_DIR override (bare HOME is easily inherited)

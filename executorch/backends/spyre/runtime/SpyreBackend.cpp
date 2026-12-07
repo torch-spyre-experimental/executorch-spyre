@@ -41,6 +41,8 @@
 // launchJobPlan / startRuntime with default visibility) + ${TORCH_LIBRARIES} +
 // executorch_core + the Spyre runtime stack.
 
+#include <time.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -58,6 +60,8 @@
 // Host-only payload parser (the [u32 len][json][tar] wire format). Kept in its
 // own dependency-free header so it can be unit tested off-device; see
 // test/SpyrePayloadTest.cpp. Pulls nlohmann/json.hpp.
+#include "SpyreAiuptiCollector.h"
+#include "SpyreDeviceTime.h"
 #include "SpyrePayload.h"
 #include "SpyreTracing.h"
 // ET-side SpyreTensorLayout boundary (payload device_layout -> torch-spyre).
@@ -348,6 +352,70 @@ struct PreparedBucket {
   // compile-time fp32/fp16 mismatch before it becomes a silent bit-reinterpret.
   std::vector<std::string> output_dtypes;
 };
+
+// Devtools M6b: start libaiupti collection once per process; one warning if it
+// cannot start (the run then continues with host-side events only).
+bool start_device_timestamps() {
+  auto& c = AiuptiCollector::instance();
+  const bool ok = c.ensure_started();
+  static std::once_flag warned;
+  if (!ok) {
+    std::call_once(warned, [&] {
+      ET_LOG(Error,
+             "Spyre delegate: EXECUTORCH_SPYRE_DEVICE_TIMESTAMPS is set but "
+             "device timestamps are unavailable (%s); logging host-side "
+             "events only",
+             c.error().c_str());
+    });
+  }
+  return ok;
+}
+
+// Log one device-timed row per kernel of `bucket`, from the libaiupti records
+// of this forward. Rows use the kernel's own debug id (as the sync-each-kernel
+// rows do), with metadata "source=device", so no AOT map change is needed.
+// When the records cannot be mapped one-to-one onto the kernels, no kernel row
+// is logged for that forward and the reason goes to ET_LOG once per reason
+// (a missing row is what check_kernel_events.py detects).
+void log_device_kernel_times(::executorch::runtime::EventTracer* tracer,
+                             const PreparedBucket& bucket,
+                             std::int64_t clock_off_ns) {
+  std::vector<DeviceKernelRecord> records;
+  std::size_t dropped = 0;
+  DeviceMapStatus st = DeviceMapStatus::kCountMismatch;
+  std::vector<DeviceKernelRecord> ordered;
+  std::size_t n_records = 0;
+  if (AiuptiCollector::instance().take(&records, &dropped)) {
+    n_records = records.size();
+    st = order_records_by_launch(std::move(records), bucket.kernels.size(),
+                                 &ordered);
+  }
+  const auto ratio = ::executorch::runtime::pal_ticks_to_ns_multiplier();
+  if (st == DeviceMapStatus::kOk) {
+    for (std::size_t k = 0; k < ordered.size(); ++k) {
+      std::uint64_t t0 = 0, t1 = 0;
+      if (!realtime_ns_to_ticks(ordered[k].start_ns, clock_off_ns,
+                                ratio.numerator, ratio.denominator, &t0) ||
+          !realtime_ns_to_ticks(ordered[k].end_ns, clock_off_ns,
+                                ratio.numerator, ratio.denominator, &t1)) {
+        st = DeviceMapStatus::kBadSpan;
+        break;
+      }
+      log_kernel(tracer, bucket.kernels[k].debug_id, t0, t1, "source=device");
+    }
+  }
+  if (st != DeviceMapStatus::kOk) {
+    static std::atomic<unsigned> warned_mask{0};
+    const unsigned bit = 1u << static_cast<unsigned>(st);
+    if ((warned_mask.fetch_or(bit) & bit) == 0) {
+      ET_LOG(Error,
+             "Spyre delegate: device kernel times not logged for a forward: "
+             "%s (records=%zu kernels=%zu dropped=%zu); further forwards "
+             "with this reason are not reported",
+             to_string(st), n_records, bucket.kernels.size(), dropped);
+    }
+  }
+}
 
 // Runtime state for one delegated subgraph. Lives in the ET runtime arena
 // (allocateInstance + placement-new); destroyed explicitly in destroy().
@@ -671,6 +739,14 @@ class SpyreBackend final : public BackendInterface {
           "n_out=%zu",
           inst, profile_ms_since(t_init0), tar_ms, prepare_ms,
           n_kernels_prepared, handle->buckets.size(), n_inputs, n_outputs);
+    }
+
+    // Devtools M6b: arm the libaiupti collector at load time, not at the first
+    // execute(). Armed right before the first launch, the first kernel record
+    // of the process came back timestamps_estimated=1 on the pod; later ones
+    // were calibrated.
+    if (device_timestamps_enabled()) {
+      (void)start_device_timestamps();
     }
 
     return handle;
@@ -1085,6 +1161,28 @@ class SpyreBackend final : public BackendInterface {
       // Per-kernel devtools events need a sync after each launch (otherwise
       // launchJobPlan only enqueues). Off by default: it serializes submission.
       const bool sync_each = sync_each_kernel_enabled();
+      // Device-side kernel timestamps (devtools M6b): opt-in, tracer attached,
+      // and not together with sync-each-kernel (that mode already logs a row
+      // per kernel under the same id). Records are read from libaiupti after
+      // the one device sync below, so submission is not serialized.
+      const bool device_ts = tracer != nullptr && !sync_each &&
+                             device_timestamps_enabled() &&
+                             start_device_timestamps();
+      std::int64_t clock_off_ns = 0;
+      if (device_ts) {
+        AiuptiCollector::instance().clear();
+        // One PAL-vs-CLOCK_REALTIME offset per forward: a realtime read
+        // bracketed by two tick reads (no drift to model across a run).
+        const et_timestamp_t tk0 = now_ticks();
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        const et_timestamp_t tk1 = now_ticks();
+        const auto ratio = ::executorch::runtime::pal_ticks_to_ns_multiplier();
+        clock_off_ns = clock_offset_ns(
+            static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ull +
+                static_cast<std::uint64_t>(ts.tv_nsec),
+            tk0, tk1, ratio.numerator, ratio.denominator);
+      }
       PhaseScope launch_event(tracer, kPhaseLaunchSubmit);
 
       // Launch each kernel in wire (scheduler) order, assembling its args from
@@ -1171,6 +1269,9 @@ class SpyreBackend final : public BackendInterface {
         ::spyre::synchronizeDevice(spyre_dev);
       }
       const double sync_ms = profile_ms_since(t_sync0);
+      if (device_ts) {
+        log_device_kernel_times(tracer, *bucket, clock_off_ns);
+      }
 
       // --- Phase B: KV-state capture (ping-pong)
       // ------------------------------ All streams are quiesced after

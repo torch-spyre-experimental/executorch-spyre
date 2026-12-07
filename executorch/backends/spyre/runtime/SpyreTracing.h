@@ -144,11 +144,12 @@ class PhaseScope {
 // AOT map has no entry for it, so the Inspector could not attribute it.
 inline void log_kernel(::executorch::runtime::EventTracer* tracer,
                        const std::string& debug_id, et_timestamp_t start,
-                       et_timestamp_t end) {
+                       et_timestamp_t end, const std::string& metadata = "") {
   if (tracer == nullptr || debug_id.empty()) return;
   ::executorch::runtime::event_tracer_log_profiling_delegate(
       tracer, debug_id.c_str(), ::executorch::runtime::kUnsetDelegateDebugIntId,
-      start, end);
+      start, end, metadata.empty() ? nullptr : metadata.data(),
+      metadata.size());
 }
 
 // Delegate debug id under which delegate output `index` is logged ("out{j}").
