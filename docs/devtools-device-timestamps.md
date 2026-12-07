@@ -76,7 +76,38 @@ Interim guidance for users who need real kernel timings now: run the model from 
 `torch.profiler` (CPU + PrivateUse1) and read the kernel rows in the trace. That path is
 separate from the ETDump and is not correlated to it.
 
-## What the probe does not show
+## Direct-collection probe (issue #20, 2026-12-07)
+
+[`scripts/devtools/aiupti_direct_probe/`](../scripts/devtools/aiupti_direct_probe/) is a
+small C++ shim (`aiuptiActivityRegisterCallbacks` + `aiuptiActivityEnable(CMPT)` +
+`aiuptiFlushAllActivities`, no Kineto) driven from Python. Same pod image, 8 matmuls per phase.
+
+| Question | Result |
+|---|---|
+| CMPT records without `torch.profiler` | **8 of 8 delivered**, `timestamps_estimated == 0`, no dropped records, 0 other record kinds |
+| Units and clock of `start`/`end` | **Nanoseconds on `CLOCK_REALTIME`**: inside the host window read around the run; as microseconds it is not |
+| Durations | 378–385 µs, matching the 382–388 µs seen under `torch.profiler` |
+| Link conflict | None seen: the shim links the same `/opt/ibm/spyre/runtime/lib/libaiupti.so` that torch-spyre's `_C.so` resolves, and loads in the same process |
+| Direct collector, then `torch.profiler` | **The profiler fails**: `RuntimeError: Kineto Profiler on AIU got error from function enableAiuptiActivities. The error code is 1`. Disabling CMPT first does not help; the next attempt fails in `disablePtiActivities` |
+| After that failure, direct collector again | Recovers: 8 of 8 records |
+| `torch.profiler` finished, then direct collector | Works: 8 of 8 records |
+
+So the two collectors are **mutually exclusive in one process while both are armed**. Whichever
+registers its callbacks first wins; a later `torch.profiler` start raises. That the failing call
+is the callback registration is an inference from the call order, not checked: the error code
+is the only evidence. Not tested: arming the direct collector while a profiler session is
+already active.
+
+Consequences for #20:
+
+- Devtools collection must be opt-in and documented as not combinable with `torch.profiler` in
+  the same process. Failing loudly beats silent loss, and torch.profiler already does that.
+- The ns/`CLOCK_REALTIME` unit settles the conversion to ExecuTorch ticks: one
+  `CLOCK_REALTIME − steady_clock` offset per run.
+- Still open: a delegate launched by `spyre_runner` (the shim ran in a Python process),
+  offset drift over a long run, timer wrap-around, and the RFC 0601 overlap.
+
+## What the first probe does not show
 
 - Only eager matmuls were profiled, not a delegate launched by `spyre_runner`. The delegate
   launches through the same `_C.so`, but that was not run.
