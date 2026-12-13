@@ -30,3 +30,7 @@ cmake-build-*/
 # Artifacts
 *.pte
 artifacts-*/
+
+# Local metadata
+.DS_Store
+.ipynb_checkpoints/
